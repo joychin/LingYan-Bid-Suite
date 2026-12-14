@@ -145,13 +145,13 @@ pip install python-docx pypdfium2 docxcompose Pillow pypdf
 
 然后把技能交给你的 Agent，两条路：
 
-- 下载 [tender-writing-suite-2.8.1.zip](https://github.com/joychin/tender-writing-suite/releases/download/v2.8.1/tender-writing-suite-2.8.1.zip)，在 WorkBuddy 里点「添加技能 → 上传技能」，选这个 zip；
+- 下载 [tender-writing-suite-2.8.1.zip](https://github.com/joychin/LingYan-Bid-Suite/releases/download/v2.8.1/tender-writing-suite-2.8.1.zip)，在 WorkBuddy 里点「添加技能 → 上传技能」，选这个 zip；
 - 或者把这个 zip 解压到 Agent 的技能目录下，放进一个叫 `tender-writing-suite/` 的文件夹。我们装过的位置：ZCode 是 `~/.zcode/skills/`，WorkBuddy 是 `~/.workbuddy/skills/`（Windows 在你的用户目录下）。
 
 下载不动的话，从源码自己打包。打包脚本只用 Python 自带的东西：
 
 ```bash
-git clone https://github.com/joychin/tender-writing-suite.git
+git clone https://github.com/joychin/LingYan-Bid-Suite.git
 cd tender-writing-suite
 python3 listing/build_package.py     # 打出 out-zips/tender-writing-suite-<版本>.zip
 ```
