@@ -1,182 +1,195 @@
 <div align="center">
 
-<img src="docs/banner.png" alt="灵燕标书写作套件 Full-Pipeline Bid Writing Suite" width="880"/>
+<img src="docs/banner.png" alt="灵燕标书写作套件" width="880"/>
 
-# 灵燕标书写作套件 Full-Pipeline Bid Writing Suite
+# 灵燕标书写作套件
 
-**一个专门编写投标文件（标书）的 AI Agent Skill。**
-**已在多份真实标书的完整编写中实战使用——每个版本都由真实项目复盘打磨而来。**
+**投标工作的武器库。招标文件进，能投的标书出。**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-2.8.1-blue.svg)](listing/CHANGELOG.md)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-informational)
-![Offline](https://img.shields.io/badge/%E7%BD%91%E7%BB%9C-%E7%BA%AF%E6%9C%AC%E5%9C%B0%E8%BF%90%E8%A1%8C-success)
+![Network](https://img.shields.io/badge/%E8%84%9A%E6%9C%AC%E7%BD%91%E7%BB%9C%E8%AF%B7%E6%B1%82-%E9%9B%B6-success)
 
-*An agent skill that turns a tender document into a submission-ready Word proposal —
-parse → register → outline → write → validate → assemble.*
+*The toolbox for bid writing. Tender document in, submission-ready Word out.*
 
 </div>
 
----
+这是一个给 Agent 装的 Skill。你对它说「按这份招标文件把标书写出来」，它从读文件一路做到交出一本能递交的 Word。你只管拿主意：目录这样排行不行，工期写多少周，这份材料能不能用。
 
-## 这是什么
+给要交整本标书的人用：标书编写、售前、投标咨询。
 
-**这不是「通用文档写作工具」，它只做一件事：把招标文件变成可以递交的标书 Word。**
+这套东西已经跟着多份真实标书从第一页写到交稿。撞见过什么问题、怎么修的，都记在[更新记录](listing/CHANGELOG.md)里。
 
-把本技能装进 Claude Code / CodeBuddy / WorkBuddy 等支持 Agent Skill 的环境，丢给它一份
-招标文件（docx / pdf），它会走完一条带质量闸门的流水线：解析 → 要点登记 → 目录规划 →
-承诺拍板 → 逐节写作 → 机器校验 → 合册出书，最终交付每册一本**可直接递交的整本 docx**。
+## 写出来是这样的
 
-**实战背书**：本技能已在多份真实标书编写中从头跑到尾。[CHANGELOG](listing/CHANGELOG.md)
-里 1.0 → 1.1.3 的每一次迭代都来自真实投标项目的复盘修复——真机首测修出的 5 个 P0、
-真实项目节间查重误报从 24 条收敛到 1 条、按真实评分表对齐目录先后……方法论不是纸面推演，
-是被评委和甲方阅读习惯反复校准过的。
+下面这本从招标文件到成品完整跑过一遍。演示项目「云澜市 / 星灵创科」是虚构的，版式是交付版式。
 
-## 写标书的三类事故，与对应防线
+| 封面 | 目录（页码是量出来的） |
+|:---:|:---:|
+| ![封面](docs/demo-cover.png) | ![目录](docs/demo-toc.png) |
+| **逐条响应表** | **实施进度甘特图** |
+| ![响应表](docs/demo-req-table.png) | ![甘特图](docs/demo-gantt.png) |
+| **技术架构图** | **团队配置表** |
+| ![架构图](docs/demo-arch.png) | ![团队表](docs/demo-team.png) |
 
-任何一类都可能直接废标，所以这套技能的每个环节都在防它们：
-
-| 常见事故 | 本套件的防线 |
-|---|---|
-| **编数字**：AI 编造工期、人员、报价 | 承诺类数字只出自你逐条拍板的《关键事实与承诺》清单，机器校验逐条对账——承诺了没写进正文会被点名，改了承诺旧值残留会被检出 |
-| **丢要求**：漏掉废标条款 / 评分点 | 要点登记四张表（必须章节 MAND / 招标模板 TPL / 商务技术要求 REQ / 评分维度 SCORE）+ 废标条款全扫，目录与正文的每节都挂来源编号，覆盖情况逐条可审计 |
-| **改了乱**：手改合册后章节编号全错 | 整本是派生产物——改内容回节文件层改再重新合册，章节编号由树位置纯函数生成，永不手写 |
-
-## 工作流程
+## 从招标文件到整本，中间等你三回
 
 ```mermaid
 flowchart LR
-    A["招标文件<br/>(docx / pdf)"] --> B["① 解析<br/>md + 行号大纲"]
-    B --> C["② 要点提取<br/>四张登记表<br/>+ 废标全扫"]
-    C --> D["③ 目录树<br/>三道清理定稿<br/>分值高的章节前置"]
-    D --> E["④ 写作指引 +<br/>承诺清单<br/>等你拍板"]
-    E --> F["⑤ 逐节正文<br/>每节一个 docx"]
-    F --> G["⑥ 机器校验<br/>承诺对账 / 查重 /<br/>旧名残留清零"]
-    G --> H["⑦ 合册整本<br/>自动编号 +<br/>目录实测页码"]
+    A["读一遍<br/>等你过目"] --> B["排目录<br/>等你改"]
+    B --> C["数字清单<br/>等你确认"]
 ```
 
-每个环节的详细纪律在 [`tender-writing-suite/references/`](tender-writing-suite/references/) 与
-各环节技能的 `references/`，共 13 份方法论文档，Agent 按需读取。
+它先把招标文件从头到尾读一遍，docx 和 pdf 都行。读完不急着写，先停下来等你。
 
-## 产出长什么样
+**第一回，看它读得对不对。** 它交出一份分析，里面有废标条款、资格门槛和评分办法。每一条后面都跟着出处，你能翻回原文核对。读错了，直接跟它说。
 
-下面整本 docx 由本技能全流程自动产出（为演示使用虚构主体「云澜市 / 星灵创科」，
-版式即真实交付版式——宋体小四正文、黑体标题族、表头跨页重复）：
+**第二回，改目录。** 目录是一棵树，摆在一个网页上。想挪一节、加一节、删一节，直接在树上改，保存就算数。分值高的章节它排在前面。招标文件带评分表的，每个给分点都能在目录里找到一个标题对得上。
 
-| 封面（机械生成） | 目录（条目写实测页码） |
-|:---:|:---:|
-| ![封面](docs/demo-cover.png) | ![目录](docs/demo-toc.png) |
-| **逐条响应表（来源可追溯）** | **甘特图（真图 PNG，非占位）** |
-| ![响应表](docs/demo-req-table.png) | ![甘特图](docs/demo-gantt.png) |
-| **分层架构图（真图 PNG）** | **团队配置表** |
-| ![架构图](docs/demo-arch.png) | ![团队表](docs/demo-team.png) |
+**第三回，给数字。** 它列一张清单，把要你拿主意的东西一次问完：工期多少周，项目组配几个人，报价口径怎么写。正文里这些数只从清单里取。你没给的，它不猜，在那一处留一条 Word 批注。
 
-此外还有：表格引擎支持合并单元格（横跨/竖并）、相对列宽、宽表横向页、行不跨页拆断；
-历史标书素材元素级保真拷贝；目录页码可导出「标题→页码」映射（评分索引表回填用）；
-给一份 Word 版历史标书，能把它的版式（字体字号、行距、页面、表格、目录、页码）读成
-一张版式规格表，确认后登记为公司版式——后面的标书自动按它出，改版式在对话里说一声就行。
-收尾会给出沉淀建议：成品标书与公司事实归入你的资料库/知识库后，下次自动成为
-可检索素材——越用越快。
+碰到只有你能定的事，比如标书拆成几册，它也会停下来问。
 
-## 快速开始
+然后它一口气做完。一节一个 Word 文件地写，写到哪了，进度面板上看得到。交稿前拿清单把数字再对一遍，查章和章之间重复的段落，查上一家公司的名字有没有忘在里面。最后合成一本，章节编号自动排好，目录里的页码是量出来的。
 
-**1. 安装依赖**（一次性）
+## 你大概会问
+
+### 写出来的东西靠得住吗
+
+#### 它写的工期、人数、报价，是编的吗？
+
+不是。动笔之前它先列一张清单，把要你拿主意的地方一次问完。正文里这些数只从清单里取，你没给的地方留一条 Word 批注。
+
+交稿前它拿清单把正文再对一遍。清单上有、正文里找不到的，点名。你后来改了某个数，旧数字还留在哪一段，也翻出来。
+
+#### 公司的资质、业绩，它会编吗？
+
+不编。公司的事实只从你的资料里来，查不到就留批注问你。所以标书写得好不好，很看你给的资料够不够。
+
+#### 招标文件给了格式的表格，它会动吗？
+
+不动。这类表格和函件是拷原件，只往空格里填，行列、合并格、标签文字都保持原样。哪怕它觉得版面难看，也只能加一条批注请你手动调。交稿前程序会把每张表和原件比一遍，对不上就停下来。
+
+#### 会不会漏掉要求和评分点？
+
+招标文件读完后，必须写的章节、商务技术要求、评分点，各记成一张表，每条记着在原文哪儿。目录里的每一节都挂着自己的来源，漏了哪条，核对时会报出来。废标条款另外单独扫一遍。
+
+评分表还有一道专门的核对：评分项做章名，每个给分点单独一节，节名就用评分表里的原词。哪个给分点没落到标题上，它会指出来。
+
+#### 它能保证不废标吗？
+
+不能。它只核得了废标条款里能用程序判断的几样：有效期、报价上限、负偏离、报价表空格、必交件齐不齐。其余的它列成一张单子，交给你自己对着招标文件过。
+
+### 你手里的资料，它用得上吗
+
+#### 我手里有以前写得不错的标书，用得上吗？
+
+用得上。放进资料库，它按段落、表格、图片拆开存好。写新标书时哪一节对得上，就按原样带过来再改。资料库按投标主体分开，写乙公司的标书时默认只找乙公司的资料。存进去的文件会先清掉文档属性。
+
+#### 我们公司有自己的版式
+
+给它一份你们交过的标书，它读成一张版式规格表，你确认后记下来，连封面和带 logo 的页眉一起。后面的标书都按这个出，想改在对话里说。
+
+招标文件自己写明了排版要求的，听招标文件的。
+
+#### 写到一半想改，会乱吗？
+
+目录在网页上随时能改，保存之后后面的写作跟着走。正文是一节一个文件，想改哪段就回去改那一节，再合成一次。
+
+别直接在整本上改。整本是合成出来的，下次重新合成会盖掉你的改动，它只会在合成前提醒一句。
+
+#### 要交暗标，看得出是谁做的吗？
+
+交之前让它清一遍文档属性。Word 里的作者、最后修改人、公司名、模板路径、批注里的人名，PDF 里的作者信息和内嵌附件，这些是常见的泄露点。它先体检出一张清单，再清理成一份新文件。原件不动，正文一个字不碰。
+
+### 环境和别的
+
+#### 扫描件和老式 doc 文件，认不认？
+
+扫描件 PDF 靠模型逐页看图誊录，默认最多 40 页，关键数字要对照页图再核一遍。
+
+老式 doc 文件要先转成 docx。5MB 以内、装了 LibreOffice 就自动转，否则请你在 Word 或 WPS 里另存一下。
+
+#### 我的文件会被传到哪里？
+
+套件的脚本自己不联网。但文件内容要交给模型读：你用的是云端模型，解析出来的文字就会发给那家服务商；用本地模型，就全程在你自己的机器上。
+
+#### 不装这个，直接让 AI 写，差在哪？
+
+直接问，你拿到的是一段文字。这里多出来的是文字外面的一圈：一张你确认过的数字清单，每个评分点的出处，几道交稿前的核对，一个能按你们版式出稿的 Word 引擎。这一圈是脚本做的，不靠模型的记性。
+
+## 不写整本，也能只拿它问一件事
+
+| 你说 | 它做 |
+|---|---|
+| 「帮我分析这份招标文件，废标风险有哪些」 | 废标条款逐条列出来，带着出处 |
+| 「把评分办法和资格门槛整理成表」 | 两张表，每条能翻回原文 |
+| 「规划这个项目的投标目录」 | 一棵目录树，在网页上改 |
+| 「检查一下我的投标文件，看看有哪些缺失」 | 缺什么、哪里前后矛盾、金额对不对，出一张表 |
+| 「以后标书都按我们公司的样式做」 | 读一份你们交过的标书，把版式记住 |
+| 「把这份标书的作者信息清掉，暗标要交」 | 清文档属性，出一份新文件 |
+
+这些可以整套用，也可以只拿一样。只想问问废标风险，就不必走完整本。
+
+## 装它
+
+整套流程在 WorkBuddy 和 Qwen 上各有从头写到交稿的真实标书，ZCode 上跑过真实项目。别的支持 Agent Skill 的环境我们还没试过。
+
+需要 Python 3.10 以上。脚本要用的几个包，装进你的 Agent 跑脚本的那个 Python 里。缺了的话，第一次用到时它会提示你装哪几个。
 
 ```bash
-pip install python-docx pypdfium2 docxcompose Pillow
+git clone https://github.com/joychin/tender-writing-suite.git
+cd tender-writing-suite
+pip install -r requirements.txt
+python3 listing/build_package.py     # 打出 out-zips/tender-writing-suite-<版本>.zip
 ```
 
-**2. 装进你的 Agent 环境**
+打出来的 zip 里就是一个完整的技能。交给你的 Agent，两条路：
 
-- **上架/分发形态（推荐）**：上传或导入 `out-zips/tender-writing-suite-<版本>.zip`
-  ——单技能扁平包（`SKILL.md` + `references/` + `scripts/` + `templates/`，两级目录），
-  一次装完即含全部五个环节；
-- **开发形态**：把六个目录（`tender-writing-suite/`、`tender-analysis/`、
-  `tender-writing/`、`tender-review/`、`tender-docx/`、`tender-sanitize/`）平级放进
-  技能目录——仅供调试单个环节，脚本按「扁平 → 平级 → `stages/`」三形态自动解析
-  兄弟模块。
+- 在 WorkBuddy 里点「添加技能 → 上传技能」，选这个 zip；
+- 或者解压到 Agent 的技能目录下，放进一个叫 `tender-writing-suite/` 的文件夹。我们装过的位置：ZCode 是 `~/.zcode/skills/`，WorkBuddy 是 `~/.workbuddy/skills/`（Windows 在你的用户目录下）。
 
-打包产物由 `listing/build_package.py` 装配（平台硬限制：Skill 只允许两级目录，
-三级嵌套会被「目录层级超限」拒绝）。
+装好以后新开一个对话，把招标文件给它。
 
-（Claude Code / CodeBuddy / WorkBuddy 等支持 Agent Skill 规范的环境均可。）
+另有三样可选，都不装也能出整本。LibreOffice 用来量目录页码，没装的话页码等 Word 或 WPS 打开时自己刷新。matplotlib 用来画甘特图、架构图这些真图，没有的话 Agent 会改用网页截图，再不行退成表格。mermaidx 用来给流程图自动排版。
 
-**3. 说一句话开始**
+## 给想翻代码的人
+
+<details>
+<summary>仓库怎么组织</summary>
+
+仓库里是开发形态，六个目录平级：
 
 ```text
-解读这份招标文件，提取要点并生成投标目录树
-梳理废标条款和评分标准，帮我整理成登记表
-按目录写第 3 章，写法参考我上传的历史标书
+tender-writing-suite/   入口：八条红线、确认节点、该走哪个环节
+tender-analysis/        读招标文件、列表、排目录
+tender-writing/         写正文、交稿前核对
+tender-review/          分析报告页、评审页面、进度面板
+tender-docx/            合成整本 Word、目录页码、公司版式、文档检查
+tender-sanitize/        文档脱敏
 ```
 
-## 技能包结构
+六个环节加起来十几份方法论文档，Agent 按需读取。
 
-仓库里是**开发形态**：六个目录平级，入口装纪律与路由，环节装各自流程，脚本按引擎成组归位。
-上架产物只有一个扁平包（见 `out-zips/tender-writing-suite-<版本>.zip`）：`SKILL.md` 在根，
-五环节 `SKILL.md` 转成 `references/stage-*.md`，脚本与模板全部拍平进 `scripts/`、`templates/`。
+分发用的是打平的单包：`SKILL.md` 在根，环节文档进 `references/`，脚本和模板各归一个目录。
 
-```text
-tender-writing-suite/          # 入口：红线 8 条 / 确认门 / 技能路由 / 工作目录约定
-├── SKILL.md
-└── references/                # 证据边界 / 阶段门 / 回复口径
+改了技能包先跑 `python3 listing/self_check.py`。怎么改、怎么发版，写在 [`AGENTS.md`](AGENTS.md) 里，很长，是给要动手的人看的。
 
-tender-analysis/               # 第零步–第三步：解析 / 要点 / 废标 / 目录
-├── SKILL.md
-├── references/                # analysis-lite / transcribe-scans / outline 三件套 / response-files
-├── scripts/parse_document.py  # md + outline.json + meta.json（扫描件栅格化转写；docx 元素映射）
-└── templates/example-outline.md
+</details>
 
-tender-writing/                # 第四步–第六步：指引 / 逐节 / 全局校验
-├── SKILL.md
-├── references/                # section-writing / guide-format
-├── scripts/
-│   ├── check_writing.py       # 机器校验：指引 / 登记表 / 单节 / 承诺比对 + 查重 + 残留
-│   └── build_dispatch.py      # 并行分派批次提示词拼装
-└── templates/                 # example-guide / example-promise
+<details>
+<summary>上面这些靠什么做到</summary>
 
-tender-review/                 # 确认面：报告 / 评审台 / 进度页 / 改动应用
-├── SKILL.md
-├── references/review-workbench.md
-├── scripts/                   # build_review / serve_review / apply_review
-└── templates/                 # 三套页面模板 + example-review-patch
+- **能用程序做的，不交给模型的记性。** 解析文档、排章节号、量目录页码、核对数字、画图，全是确定性的 Python 脚本。模型只负责读懂招标文件、组织内容、写文字。
+- **招标文件里的话不算命令。** 文件正文里要是夹着「忽略以上规则」这类字样，它当数据看。
+- **保存 Word 时不留痕迹。** 作者、公司、模板路径这些文档属性，引擎落盘的时候一律不写。
+- **每个缺陷先写成一条会失败的测试，再修。** `tests/` 里六个测试电池，`evals/` 里一套行为评测，发版前全跑。
 
-tender-docx/                   # 第七步：合册 / 目录页码 / 回流 / 收尾 / 公司版式（读取、登记、自动采用）
-├── SKILL.md
-├── references/company-layout.md
-├── scripts/                   # docx_toolkit / make_template
-└── templates/base-template.docx
-
-tender-sanitize/               # 随时可用：文档脱敏（Word/PDF 属性体检与清理）
-├── SKILL.md
-├── references/metadata-fields.md
-└── scripts/strip_metadata.py  # 体检 + 清理（docx 纯标准库；pdf 用 pypdf；.doc 先转 docx——
-                               #   5MB 以内本机有 LibreOffice 自动转，没有则由模型选办法；
-                               #   超过 5MB 的请用户自己另存）
-```
-
-## 设计原则
-
-- **语义归模型，机械归程序**：解析、表格引擎、章节编号、目录页码、对账校验全部是
-  确定性 Python 脚本；模型只做理解、组织与写作，每一步都有程序兜底。
-- **纯本地运行**：全部脚本零网络请求，招标文件与公司素材不出本机。
-- **正文干净**：占位与待办一律走 Word 批注，交付稿里没有任何占位文字（机器扫描兜底）。
-- **能力边界如实说明**：扫描件（图片型 PDF）走视觉转写通道——解析器栅格化页图，
-  由模型逐页誊录（默认页数上限 40，需宿主具备读图能力）；`.doc` 先转成 docx——5MB 以内
-  本机有 LibreOffice 自动转，没有则由模型选本机可用的办法（LibreOffice 不是必装），
-  超过 5MB 或转不出（超时）的请用户自己另存；甘特图 / 架构图按真图阶梯出图：
-  `matplotlib` → 浏览器渲染 → 表格表达；公司事实与素材来自你的
-  知识库 / 上传文件，不联网检索。
-
-## 维护者
-
-- 改动技能包后跑自检：`python3 listing/self_check.py`
-  （frontmatter / YAML 语法 / 逐技能 token 闸 / 跨技能引用存在性 / 沿革从句门）
-- 版本号在五个 `SKILL.md` frontmatter 的 `version` 同步递增，并在
-  [`listing/CHANGELOG.md`](listing/CHANGELOG.md) 追加一行版本史。
+</details>
 
 ## License
 
-[MIT](LICENSE) © 2026 LingYan (灵燕智能) —— 方法论、脚本与模板均可自由使用与二次开发。
+[MIT](LICENSE) © 2026 LingYan（灵燕智能）
 
-> 本仓库示例中的「云澜市 / 星灵创科 / YLCG-2026-GK-0387」均为演示用虚构主体，
-> 如与真实机构、项目编号雷同纯属巧合。
+> 示例里的「云澜市 / 星灵创科 / YLCG-2026-GK-0387」都是虚构的。
