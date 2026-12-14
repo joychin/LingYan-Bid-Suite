@@ -134,7 +134,7 @@ flowchart LR
 
 ## 装它
 
-整套流程在 WorkBuddy 和 Qwen 上各有从头写到交稿的真实标书，ZCode 上跑过真实项目。别的支持 Agent Skill 的环境我们还没试过。
+Claude Code、CodeBuddy、WorkBuddy、ZCode、千问、豆包工作（DoubaoWork）都能用。其中 WorkBuddy 和千问上已有从头写到交稿的真实标书。别的支持 Agent Skill 的环境我们还没试过。
 
 需要 Python 3.10 以上。脚本要用的几个包，装进你的 Agent 跑脚本的那个 Python 里。缺了的话，第一次用到时它会提示你装哪几个。
 
