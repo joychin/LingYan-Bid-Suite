@@ -58,6 +58,7 @@ BRIEF = {
 DPI = 150
 PAD = 56        # 裁白后四边留的像素（经验值：图外看着不贴边）
 FOOT = 0.90     # 页底这一比例以下是页码，不进截图
+SIDE = 0.112    # 左右各裁掉这一比例的页宽（经验值：版心从页宽 15% 起，留一点白）
 
 # 截哪一页：文件名后缀 → 页内定位文字。封面取首页，目录取以「目录」起头的那页，
 # 其余取含定位文字的最后一页（标题在目录页也出现一次，正文页在后）
@@ -220,8 +221,9 @@ def write_artifacts(work: Path, ranges: dict) -> None:
 
 
 def crop(pil):
-    """裁到正文内容：先遮掉页底的页码，再找非白像素的上下边界，上下各留 PAD；左右不动，
-    保留整页宽（六张图同宽，版心位置一致）。"""
+    """裁到正文内容：先遮掉页底的页码，再找非白像素的上下边界，上下各留 PAD。左右按固定
+    比例裁掉大部分页边距（版心约落在页宽 15%–85% 之间，各留一点白）——README 里两列排，
+    每张只显示到 360 像素左右宽，留着整页宽等于把正文又缩小一截；六张同宽，比例一致。"""
     from PIL import Image, ImageChops, ImageOps
     w, h = pil.size
     gray = pil.convert("L")
@@ -231,7 +233,7 @@ def crop(pil):
     if not box:
         return pil
     _, y0, _, y1 = box
-    out = pil.crop((0, max(0, y0 - PAD), w, min(h, y1 + PAD)))
+    out = pil.crop((int(w * SIDE), max(0, y0 - PAD), w - int(w * SIDE), min(h, y1 + PAD)))
     return ImageOps.expand(out, border=1, fill=(208, 217, 224))
 
 
