@@ -23,7 +23,7 @@
 
 ## 写出来是这样的
 
-下面这本从招标文件到成品完整跑过一遍。演示项目「云澜市 / 星灵创科」是虚构的，版式是交付版式。
+下面几页出自一本演示标书：用当前版本从一份合成的招标文件做起，解析、写作、校验、合成整本、量目录页码一条线跑完，中间没有手工改过。演示项目「云澜市 / 星灵创科」是虚构的。
 
 | 封面 | 目录（页码是量出来的） |
 |:---:|:---:|
@@ -136,19 +136,24 @@ flowchart LR
 
 Claude Code、CodeBuddy、WorkBuddy、ZCode、千问、豆包工作（DoubaoWork）都能用。其中 WorkBuddy 和千问上已有从头写到交稿的真实标书。别的支持 Agent Skill 的环境我们还没试过。
 
-需要 Python 3.10 以上。脚本要用的几个包，装进你的 Agent 跑脚本的那个 Python 里。缺了的话，第一次用到时它会提示你装哪几个。
+需要 Python 3.10 以上，再装五个包。装进你的 Agent 跑脚本的那个 Python 里，缺了的话第一次用到时它会提示你装哪几个：
+
+```bash
+pip install python-docx pypdfium2 docxcompose Pillow pypdf
+```
+
+然后把技能交给你的 Agent，两条路：
+
+- 下载 [tender-writing-suite-2.8.1.zip](https://github.com/joychin/tender-writing-suite/releases/download/v2.8.1/tender-writing-suite-2.8.1.zip)，在 WorkBuddy 里点「添加技能 → 上传技能」，选这个 zip；
+- 或者把这个 zip 解压到 Agent 的技能目录下，放进一个叫 `tender-writing-suite/` 的文件夹。我们装过的位置：ZCode 是 `~/.zcode/skills/`，WorkBuddy 是 `~/.workbuddy/skills/`（Windows 在你的用户目录下）。
+
+下载不动的话，从源码自己打包。打包脚本只用 Python 自带的东西：
 
 ```bash
 git clone https://github.com/joychin/tender-writing-suite.git
 cd tender-writing-suite
-pip install -r requirements.txt
 python3 listing/build_package.py     # 打出 out-zips/tender-writing-suite-<版本>.zip
 ```
-
-打出来的 zip 里就是一个完整的技能。交给你的 Agent，两条路：
-
-- 在 WorkBuddy 里点「添加技能 → 上传技能」，选这个 zip；
-- 或者解压到 Agent 的技能目录下，放进一个叫 `tender-writing-suite/` 的文件夹。我们装过的位置：ZCode 是 `~/.zcode/skills/`，WorkBuddy 是 `~/.workbuddy/skills/`（Windows 在你的用户目录下）。
 
 装好以后新开一个对话，把招标文件给它。
 

@@ -36,7 +36,10 @@
   `build_scoring_sections` 把响应函／报价表／偏离表／壳节／格式件节真跑建出来）、`eval_host_smoke.py`（评测无头宿主的
   协议配对电池 H01–H06：零依赖、假进程顶替 app-server、不联网不计费——陈旧同 id 应答不
   采纳、请求 id 只增不减、轮次完成判定取真实消息形状、超时抛 `TurnTimeout`；2026-12-03
-  事故见 evals 一条）
+  事故见 evals 一条）、`make_demo_shots.py`（README 演示截图生成器：拿 chain_fixture 的合成
+  招标文件走一遍写作主链路，出 `docs/demo-*.png` 六张图；登记目录隔离、缺省内置版式——
+  本机没装仿宋，套招标排版要求截出来是替代字体；引擎的版式或出图变了就重跑，不让截图
+  停在旧版的样子）
 - `evals/` — 技能行为评测（测行为不测代码）：`evals.json` 两批用例（入库）——触发正/负例
   （T/N，发版闸项，单轮无工具判路由）与纪律场景（D 批，发版闸项：预置工作区让模型真干活，
   机械断言产物状态——G4/G5 停轮、格式件只拷不改、承诺数字不编造（2026-11-29 三条全绿）、
@@ -169,7 +172,8 @@ python3 listing/build_package.py     # 发版打包：产出 out-zips/tender-wri
   `description` 承接；必填字段见 self_check 的 `REQUIRED_FIELDS`。
 - **版本联动**：六个 `SKILL.md` frontmatter `version` 必须同步递增，并在 `listing/CHANGELOG.md`
   第 1 行插入新版本行（一行一版本、无表头，最新在最上）。README 的版本徽章是手写值，
-  没有任何闸校验，发版时手动同步。
+  没有任何闸校验，发版时手动同步；README「装它」一节的下载链接指向 GitHub Release
+  （`releases/download/v<版本>/tender-writing-suite-<版本>.zip`），同样带版本号、手动同步。
 - **结构纪律**：红线必须置顶（长会话压缩只保留文件开头）；路由表指向的环节技能与
   `@<技能>/references/*.md`、`<技能>/scripts/*.py` 引用必须真实存在（self_check 校验）。
 - **第三方依赖惰性加载**：脚本顶层不得 `import python-docx`（及 pypdfium2/PIL 同族）——
@@ -696,7 +700,9 @@ python3 listing/build_package.py     # 发版打包：产出 out-zips/tender-wri
    判分时机——留痕的 token 数与别的用例一字不差、判分时模型还在干活，就是台架配对出了
    问题，不是被测技能的问题（2026-12-03）
 4. `python3 listing/build_package.py` 重打包（版本号已递增），
-   可在 `out-zips/build/` 人工检查装配树、在单包形态下复跑脚本 `--help`
+   可在 `out-zips/build/` 人工检查装配树、在单包形态下复跑脚本 `--help`。这个脚本没有
+   `--help`（带上照常打包、原地重写 zip），别拿它探选项。打出的 zip 传到 GitHub Release
+   （tag `v<版本>`），README 的下载链接指向它
 5. 发版后同步两侧技能副本：`~/.workbuddy/skills/` 与 `~/.zcode/skills/` 下六个技能目录，
    逐目录 `rsync -a --delete --exclude __pycache__ --exclude .DS_Store`。`--delete` 会删掉
    目标里有、仓库没有的文件——先 `--dry-run -i` 看清删除项再真跑；同步后校验两侧 version、
