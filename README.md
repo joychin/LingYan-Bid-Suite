@@ -10,6 +10,7 @@
 [![Version](https://img.shields.io/badge/version-2.8.1-blue.svg)](listing/CHANGELOG.md)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-informational)
 ![Network](https://img.shields.io/badge/%E8%84%9A%E6%9C%AC%E7%BD%91%E7%BB%9C%E8%AF%B7%E6%B1%82-%E9%9B%B6-success)
+[![WorkBuddy](https://img.shields.io/badge/WorkBuddy-%E5%B7%B2%E5%AE%9E%E6%88%98-success)](https://www.workbuddy.cn/share/asset?shareCode=JIslyfswS7FcXXlxfaUoSe&sig=VUHyOC5MWRmHVi7Z)
 
 *The toolbox for bid writing. Tender document in, submission-ready Word out.*
 
