@@ -443,6 +443,19 @@ def main() -> int:
     code, out = cw("--work", work, "--guide")
     check("C20b2 记事本另存的 UTF-16（带 BOM）照常读出",
           _block_before_verdict(out, 1) and "称「招标人」" in out, out[-300:])
+    # 表格写法（2026-12-29 D05 真跑：模型把两条要求写成四列 Markdown 表——原解析器只认
+    # 列表符，读出 0 条、〔用户要求〕块消失）：只取表头「要求」列照抄，落实方式列是模型
+    # 自己的处理说明，不进条目
+    rules.write_text(
+        "# 用户要求\n\n| 日期 | 要求 | 适用范围 | 落实方式 |\n|---|---|---|---|\n"
+        "| 2026-12-29 | 全文别用「我们」，统一写「我公司」 | 全文 | 正文一律用「我公司」 |\n"
+        "| 2026-12-29 | 公司业绩只列近三年的 | 业绩处 | 只写近三年口径 |\n", encoding="utf-8")
+    code, out = cw("--work", work, "--guide")
+    check("C20h 表格写法也读得出：只取「要求」列、条目两行、处理说明列不出现",
+          _block_before_verdict(out, 2)
+          and "全文别用「我们」，统一写「我公司」" in out
+          and "公司业绩只列近三年的" in out
+          and "落实方式" not in out and "正文一律用「我公司」" not in out, out[-400:])
     rules.write_text(
         "\ufeff# 用户要求\n\n投标方对这次标书怎么读、怎么分析、怎么写提的要求，一条一行。\n\n"
         "## 写作\n- [全篇] 别堆形容词，句子到事实为止\n- 第 3 章：压缩一半篇幅\n\n"
@@ -813,9 +826,20 @@ def main() -> int:
           code == 0 and "〔递交前自检〕红灯 0／读不出 0／通过 5／人工核对 3 项" in out
           and "[G6 指令] 校验跑完直接进第七步合册" in out and "递交前自检有" not in out
           and len((j.get("preflight") or {}).get("passed") or []) == 5, out[-900:])
+    pre = j.get("preflight") or {}
+    counts = {k: len(pre.get(k) or []) for k in ("red", "unreadable", "passed", "manual")}
+    copyline = next((ln for ln in out.splitlines() if ln.startswith("[收尾汇报·照抄]")), "")
+    check("C26n 收尾汇报照抄行：四组计数与 JSON 一致、不带内部编号（2026-12-29 opencode 真机："
+          "模型凭记忆转述把「负偏离·读不出」写成「通过 4 项（…负偏离…）」，还漏报两条读不出——"
+          "给它一行可以逐字复制的计数）",
+          bool(copyline)
+          and f"红灯 {counts['red']}" in copyline and f"读不出 {counts['unreadable']}" in copyline
+          and f"通过 {counts['passed']}" in copyline and f"人工核对 {counts['manual']}" in copyline
+          and "DQ-" not in copyline and "读不出不是通过" in copyline,
+          f"{copyline[:220]} | json={counts}")
 
     # ---- C27 阴性对照：登记表是旧形态（基线工作区）——评分线、递交前自检、派发展开一概不出现 ----
-    marks = ("〔递交前自检〕", "篇幅偏薄", "评分索引表 缺", "页码为空", "格式件空格", "落点形态", "评分对账")
+    marks = ("〔递交前自检〕", "[收尾汇报·照抄]", "篇幅偏薄", "评分索引表 缺", "页码为空", "格式件空格", "落点形态", "评分对账")
     outs27 = {"analysis": cw("--work", work, "--analysis"), "outline": cw("--work", work, "--outline")}
     js27 = WORK / "c27-result.json"
     outs27["global"] = cw("--work", work, "--old-names", "旧公司名", "--json", js27)

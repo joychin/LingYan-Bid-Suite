@@ -1320,8 +1320,8 @@ def add_comment(doc: Document, para, text: str) -> int:
         cid = random.randint(100000, 999999)
     c = OxmlElement("w:comment")
     c.set(qn("w:id"), str(cid))
-    c.set(qn("w:author"), "灵燕智能")
-    c.set(qn("w:initials"), "AI")
+    c.set(qn("w:author"), "标书待办")
+    c.set(qn("w:initials"), "待")
     c.set(qn("w:date"), "2026-01-01T00:00:00Z")
     cp = OxmlElement("w:p")
     cr = OxmlElement("w:r")
@@ -6084,8 +6084,8 @@ def _merge_comments(master: Document, used_files: set[Path]) -> int:
     for cid, text in existing.items():
         c = OxmlElement("w:comment")
         c.set(qn("w:id"), str(cid))
-        c.set(qn("w:author"), "灵燕智能")
-        c.set(qn("w:initials"), "AI")
+        c.set(qn("w:author"), "标书待办")
+        c.set(qn("w:initials"), "待")
         cp = OxmlElement("w:p")
         cr = OxmlElement("w:r")
         ct = OxmlElement("w:t")
@@ -7580,7 +7580,7 @@ def inspect_docx(path, final=False, core_placeholders=True, props=True, label=No
                 f"{n_bodies - anchored} 条批注的正文锚点已经没了——Word 里看不到，却留在文件里，交付前清掉")
         if final and anchored:
             add("comments_open", "确定", "批注", f"还有 {anchored} 条批注没处理", "递交前逐条处理并删除——批注会随 Word 文件一起交出去")
-        scope["comments"] = scope.get("comments", 0) + anchored + n_bodies
+        scope["comments"] = scope.get("comments", 0) + max(anchored, n_bodies)
 
     scope["files"] = scope.get("files", 0) + 1
     guard("文字（编号、占位、大小写金额）", text_pass)

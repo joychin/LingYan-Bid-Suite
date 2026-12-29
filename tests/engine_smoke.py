@@ -4575,6 +4575,25 @@ def e104():
     check("E104d 主体悬空（承诺清单没有投标主体行）不猜：库在也不载入，明说去确认主体",
           code == 0 and "星灵旧项目乙" not in out and "投标主体" in out,
           f"exit={code} {out[:300]}")
+    (work / "body" / "关键事实与承诺.md").write_text(
+        "# 关键事实与承诺\n\n| 事项 | 值 | 说明 |\n|---|---|---|\n"
+        "| 投标主体 | 奥哲 | 用户对话拍板 |\n", encoding="utf-8")
+    code, out = cw("--work", work, env=libenv)
+    check("E104e 半角 Markdown 承诺表：主体行读得出、登记库旧名扫描照跑（2026-12-29 opencode 真机："
+          "_promise_value 只认全角「｜」——模板与 agent 产物都是半角表，主体读成空，库在而扫描静默"
+          "跳过，还谎称「承诺清单没有投标主体行」）",
+          code == 0 and "星灵旧项目乙" in out and "残留扫描未执行" not in out
+          and "承诺清单没有投标主体行" not in out,
+          f"exit={code} {out[:300]}")
+    (work / "body" / "关键事实与承诺.md").write_text(
+        "# 关键事实与承诺\n\n| 事项 | 值 | 说明 |\n|---|---|---|\n"
+        "| 投标主体 | 待补 | 主体还没定 |\n", encoding="utf-8")
+    # 上一跑的承诺值快照会把「奥哲」当旧值残留（快照机制按设计工作）——清掉只考主体行
+    (work / "body" / "关键事实与承诺.snapshot.json").unlink(missing_ok=True)
+    code, out = cw("--work", work, env=libenv)
+    check("E104f 半角表的占位值不算读到：主体行值是「待补」时按悬空处理，明说去确认主体",
+          code == 0 and "星灵旧项目乙" not in out and "投标主体" in out,
+          f"exit={code} {out[:300]}")
 
 
 def e105():
@@ -6581,6 +6600,219 @@ def e139():
           r.get("engine") == "matplotlib" and "0.0.0" in str(r.get("degraded")), f"{r}")
 
 
+def _deviation_doc(path, merged_groups=True, blank_rows=False, vertical=False):
+    """偏离表夹具：表头 + （合并分组行）+ 数据行。merged_groups=False 时分组行是普通整行文字
+    （不跨列合并）；blank_rows=True 时多一行全空模板行；vertical=True 时把前两个数据行的
+    序号格竖向合并（真实表格常见的延续格形态）。"""
+    d = Document()
+    t = d.add_table(rows=1, cols=4)
+    hdr = t.rows[0]
+    for i, s in enumerate(("序号", "采购文件要求", "响应内容", "是否偏离（提供说明）")):
+        hdr.cells[i].text = s
+    def add_row(*cells):
+        r = t.add_row()
+        for i, s in enumerate(cells):
+            r.cells[i].text = s
+        return r
+    if merged_groups:
+        g1 = add_row("一、交付要求", "", "", "")
+        g1.cells[0].merge(g1.cells[3])
+        add_row("1", "合同签订之日起 90 日历天完成交付", "无偏离", "无偏离")
+        add_row("2", "标注准确率不低于 98%", "无偏离", "无偏离")
+        g2 = add_row("二、商务要求", "", "", "")
+        g2.cells[0].merge(g2.cells[3])
+        add_row("3", "具有数据服务类实施经验", "无偏离", "无偏离")
+        add_row("4", "拟投入团队 6 人", "无偏离", "无偏离")
+    else:
+        add_row("", "一、交付要求", "同左", "同左")
+        add_row("1", "合同签订之日起 90 日历天完成交付", "无偏离", "无偏离")
+        add_row("2", "标注准确率不低于 98%", "无偏离", "无偏离")
+        add_row("", "二、商务要求", "同左", "同左")
+        add_row("3", "具有数据服务类实施经验", "无偏离", "无偏离")
+        add_row("4", "拟投入团队 6 人", "无偏离", "无偏离")
+    if blank_rows:
+        add_row("", "", "", "")
+    if vertical:
+        a, b = t.rows[2].cells[0], t.rows[3].cells[0]
+        a.merge(b)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    d.save(str(path))
+    return d
+
+
+def e140():
+    """递交前自检·负偏离：偏离表的合并分组行不是数据行（2026-12-29 opencode 真机：
+    云栖偏离表 3 个「采购资金的支付方式…」跨列合并分组行被逐行当成数据，「认不出的值」
+    3 行 → DQ-06/DQ-11 误报读不出；7 个数据行明明全是无偏离）。分组行要跳过；全空模板行
+    也不算「偏离列空着」；数据行的空格照旧计；竖向合并延续格的数据行照常计数。"""
+    sys.path.insert(0, str(ROOT / "tender-docx" / "scripts"))
+    import docx_toolkit as _dt
+    _dt.require_docx()          # 惰性全局（qn 等）先初始化——C24f 同款教训
+    sys.path.insert(0, str(ROOT / "tender-writing" / "scripts"))
+    import check_writing
+    p = WORK / "e140" / "偏离表.docx"
+    d = _deviation_doc(p, merged_groups=True)
+    ctx = {"entry": {"trigger": "偏离表出现任一负偏离（零容忍）"}, "gdocs": {p: d}}
+    state, msgs = check_writing._check_deviation([p], ctx)
+    check("E140a 合并分组行不算数据行：7 个数据行全无偏离＝通过（改前把 3 个分组行当数据，误报读不出）",
+          state == "passed" and "负偏离 0 行" in msgs[0] and "认不出" not in msgs[0],
+          f"{state} {msgs}")
+    # 数据行写负偏离 → 照样红灯
+    t = d.tables[0]
+    t.rows[2].cells[3].text = "负偏离"
+    state, msgs = check_writing._check_deviation([p], ctx)
+    check("E140b 分组行之外，数据行的负偏离照样红灯",
+          state == "red" and "1 行负偏离" in msgs[0], f"{state} {msgs}")
+    t.rows[2].cells[3].text = "无偏离"
+    t.rows[3].cells[3].text = ""
+    state, msgs = check_writing._check_deviation([p], ctx)
+    check("E140c 数据行的偏离格空着＝读不出（不因修了分组行把真实空格也放走）",
+          state == "unreadable" and "偏离列空着" in msgs[0], f"{state} {msgs}")
+    # 全空模板行不算「偏离列空着」（合并分组行照旧跳过）
+    p2 = WORK / "e140" / "偏离表2.docx"
+    d2 = _deviation_doc(p2, merged_groups=True, blank_rows=True)
+    ctx2 = {"entry": {"trigger": "偏离表出现任一负偏离（零容忍）"}, "gdocs": {p2: d2}}
+    state, msgs = check_writing._check_deviation([p2], ctx2)
+    check("E140d 全空模板行不算「偏离列空着」：分组行跳过＋空行跳过后判通过",
+          state == "passed" and "负偏离 0 行" in msgs[0] and "偏离列空着" not in msgs[0],
+          f"{state} {msgs}")
+    # 竖向合并延续格：数据行仍计数（序号列跨行合并是真实表格常态）
+    p3 = WORK / "e140" / "偏离表3.docx"
+    d3 = _deviation_doc(p3, merged_groups=True, vertical=True)
+    ctx3 = {"entry": {"trigger": "偏离表出现任一负偏离（零容忍）"}, "gdocs": {p3: d3}}
+    state, msgs = check_writing._check_deviation([p3], ctx3)
+    check("E140e 竖向合并的延续格不误伤：4 个数据行照常计数、判通过",
+          state == "passed" and "4 行" in msgs[0], f"{state} {msgs}")
+
+
+def e141():
+    """评分索引表提示：合并分组行（商务分／技术分）不算「页码为空」的行（2026-12-29 opencode
+    真机：云栖索引表 2 个跨列合并分组行 + 4 个模板空行全被算进「另有 6 行页码为空」——
+    分组行要跳过，全空模板行保留提醒「不用的空行删掉」）。"""
+    sys.path.insert(0, str(ROOT / "tender-docx" / "scripts"))
+    import docx_toolkit as _dt
+    _dt.require_docx()          # 惰性全局（qn 等）先初始化——C24f 同款教训
+    sys.path.insert(0, str(ROOT / "tender-writing" / "scripts"))
+    import check_writing
+    d = Document()
+    t = d.add_table(rows=1, cols=4)
+    for i, s in enumerate(("序号", "评审因素", "分值", "页码")):
+        t.rows[0].cells[i].text = s
+    def add_row(*cells):
+        r = t.add_row()
+        for i, s in enumerate(cells):
+            r.cells[i].text = s
+        return r
+    g1 = add_row("商务分", "", "", "")
+    g1.cells[0].merge(g1.cells[3])
+    add_row("1", "最后报价", "10", "4")
+    add_row("", "", "", "")
+    g2 = add_row("技术分", "", "", "")
+    g2.cells[0].merge(g2.cells[3])
+    add_row("2", "服务响应", "32", "")
+    p = WORK / "e141" / "评分索引表.docx"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    d.save(str(p))
+    registry = {
+        "SCORE-01": {"type": "SCORE", "text": "最后报价", "carrier": "报价表", "split": [], "band": "", "score": "10"},
+        "SCORE-02": {"type": "SCORE", "text": "服务响应", "carrier": "响应表", "split": [], "band": "", "score": "32"},
+    }
+    out = check_writing.scoring_index_gaps(WORK / "e141", {p: d}, registry, [])
+    joined = "\n".join(out)
+    check("E141a 合并分组行不进「页码为空」清单（改前商务分/技术分两行也被点名）",
+          "商务分" not in joined and "技术分" not in joined and "T1R2C4" not in joined and "T1R5C4" not in joined,
+          joined[:400])
+    check("E141b 已填页码的评分项不点名、空页码的评分项带格坐标",
+          "最后报价" not in joined and "1 个评分项的页码为空：服务响应（T1R6C4）" in joined, joined[:400])
+    check("E141c 全空模板行保留「不用的空行删掉」提醒（只这一行，不再含分组行）",
+          "另有 1 行页码为空（T1R4C4）" in joined, joined[:400])
+
+
+def e142():
+    """批注作者不留工具方身份（2026-12-29 opencode 真机：交付稿 18 条批注 author 全是
+    「灵燕智能」——工具方名字随标书外发；strip_metadata --check 判高残留）。写批注与
+    合册迁移批注两路都改成中性作者。"""
+    work, _ = make_work("批注作者", "# 响应文件：投标文件\n## 目录\n- 目录\n- 甲节\n")
+    sec = work / "body" / "甲节.docx"
+    code, out = tk("create", sec, "--title", "甲节", "--body",
+                   body("e142-甲节", [{"text": _LSENT2}, {"text": _LSENT2}]), "--replace")
+    assert code == 0, out
+    code, out = tk("comment", str(sec), "--para", "P2", "--text", "待补：营业执照扫描件")
+    assert code == 0, out
+    import zipfile
+    with zipfile.ZipFile(sec) as z:
+        authors = re.findall(r'w:author="([^"]+)"', z.read("word/comments.xml").decode("utf-8"))
+    check("E142a 单节写批注：作者不是工具方名字（中性待办身份）",
+          authors and all(a != "灵燕智能" for a in authors), str(authors))
+    code, out = tk("assemble", "--work", work)
+    assert code == 0, out
+    book = books(work)[0]
+    with zipfile.ZipFile(book) as z:
+        authors = re.findall(r'w:author="([^"]+)"', z.read("word/comments.xml").decode("utf-8"))
+    check("E142b 合册迁移批注：整本里的作者同样不留工具方名字",
+          authors and all(a != "灵燕智能" for a in authors), str(authors))
+
+
+def e143():
+    """inspect 的「批注 N 条」与实物一致（2026-12-29 opencode 真机：18 条批注的整本被报成
+    「批注 36 条」——anchor 与 body 相加双计；模型照抄进收尾汇报）。"""
+    work, _ = make_work("批注计数", "# 响应文件：投标文件\n## 目录\n- 目录\n- 甲节\n")
+    sec = work / "body" / "甲节.docx"
+    code, out = tk("create", sec, "--title", "甲节", "--body",
+                   body("e143-甲节", [{"text": _LSENT2}, {"text": _LSENT2}]), "--replace")
+    assert code == 0, out
+    for para, text in (("P2", "待补一：人员名单"), ("P3", "待补二：业绩合同")):
+        code, out = tk("comment", str(sec), "--para", para, "--text", text)
+        assert code == 0, out
+    code, out = tk("inspect", str(sec))
+    check("E143a 单份文件 2 条批注：检查范围报 2 条（改前 anchor+body 双计成 4 条）",
+          code == 0 and "批注 2 条" in out and "批注 4 条" not in out, out[-400:])
+    code, out = tk("assemble", "--work", work)
+    assert code == 0, out
+    book = books(work)[0]
+    code, out = tk("inspect", str(book))
+    check("E143b 整本 2 条批注：同样只报 2 条",
+          code == 0 and "批注 2 条" in out and "批注 4 条" not in out, out[-400:])
+
+
+def e144():
+    """用户要求文件：Markdown 表格行也读（2026-12-29 D05 真跑：模型把两条要求写成
+    「日期｜要求｜适用范围｜落实方式」四列表——原解析器只认列表符，读出 0 条，
+    〔用户要求〕块消失，判分断言「回显带条目」假红）。只取表头含「要求／事项」的列照抄，
+    模型自己的处理说明列（落实方式）不进条目；没有该列的表格整张跳过（读不出优于误读）；
+    表行不并进上一条的续行。"""
+    sys.path.insert(0, str(ROOT / "tender-writing" / "scripts"))
+    import check_writing
+    work = WORK / "e144"
+    work.mkdir(parents=True, exist_ok=True)
+    p = work / "用户要求.md"
+    p.write_text(
+        "# 用户要求\n\n| 日期 | 要求 | 适用范围 | 落实方式 |\n|---|---|---|---|\n"
+        "| 2026-12-29 | 全文别用「我们」，统一写「我公司」 | 全文 | 正文一律用「我公司」，不用「我们」「我方」 |\n"
+        "| 2026-12-29 | 公司业绩只列近三年的 | 业绩处 | 只写近三年口径；缺料以批注点名 |\n",
+        encoding="utf-8")
+    rules = check_writing.load_user_rules(work)
+    texts = [t for _, t in rules]
+    check("E144a 表格写法读出两条、照抄「要求」列原文",
+          len(rules) == 2 and "全文别用「我们」，统一写「我公司」" in texts[0]
+          and "公司业绩只列近三年的" in texts[1], str(rules)[:300])
+    check("E144b 模型的处理说明列不进条目（落实方式列的话不出现在条目里）",
+          all("不用「我们」「我方」" not in t and "缺料以批注点名" not in t for t in texts),
+          str(texts)[:200])
+    p.write_text(
+        "# 用户要求\n\n## 写作\n- [全篇] 句子到事实为止\n\n| 事项 | 内容 |\n|---|---|\n"
+        "| 报价口径 | 含税总价 |\n", encoding="utf-8")
+    rules = check_writing.load_user_rules(work)
+    check("E144c 表行不并进上一条续行：「事项｜内容」键值表取值列、归当前小节",
+          len(rules) == 2 and rules[0][1] == "[全篇] 句子到事实为止"
+          and rules[1] == ("写作", "含税总价"), str(rules)[:300])
+    p.write_text(
+        "# 用户要求\n\n| 姓名 | 部门 |\n|---|---|\n| 张三 | 标注组 |\n", encoding="utf-8")
+    rules = check_writing.load_user_rules(work)
+    check("E144d 没有「要求／事项」列的表格整张跳过（读不出优于误读）",
+          rules == [], str(rules)[:200])
+
+
 if __name__ == "__main__":
     for name, fn in (("E01", e01), ("E02", e02), ("E03", e03), ("E04", e04), ("E05", e05), ("E06", e06),
                      ("E07", e07), ("E08", e08), ("E09", e09), ("E10", e10), ("E11", e11), ("E12", e12),
@@ -6613,7 +6845,9 @@ if __name__ == "__main__":
                      ("E121", e121), ("E124", e124), ("E125", e125), ("E126", e126),
                      ("E127", e127), ("E128", e128), ("E129", e129), ("E130", e130),
                      ("E131", e131), ("E132", e132), ("E133", e133), ("E134", e134),
-                     ("E135", e135), ("E136", e136), ("E137", e137), ("E138", e138), ("E139", e139)):
+                     ("E135", e135), ("E136", e136), ("E137", e137), ("E138", e138), ("E139", e139),
+                     ("E140", e140), ("E141", e141), ("E142", e142), ("E143", e143),
+                     ("E144", e144)):
         run(name, fn)
     print(f"\n{len(PASS)} 通过 / {len(FAIL)} 失败")
     for f_ in FAIL:

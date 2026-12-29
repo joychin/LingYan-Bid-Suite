@@ -58,6 +58,35 @@ DRAFT_FILE = "review/draft.json"
 MAX_BODY = 2 * 1024 * 1024
 
 
+def _resolve_parse_file(parse_dir: Path, fname: str) -> Path | None:
+    """把登记来源的文件名解析到解析产物 md：解析产物在 work/parse/<源文件名>/<stem>.md
+    子目录（2026-12-29 opencode 真机：路由只在 parse/ 根下找，点标签看原文的原文上下文
+    对真实工作区永远 404——传 .docx 名与 .md 名都一样）。兼容旧形态（直接放 parse/ 根）
+    与显式相对子路径；只认 parse_dir 之内真实存在的文件，路径穿越一律拒绝。"""
+    fname = (fname or "").strip()
+    if not fname:
+        return None
+    cand = (parse_dir / fname).resolve()
+    if cand.is_file() and parse_dir in cand.parents:
+        return cand
+    if ".." in Path(fname).parts:
+        return None      # 带穿越分量的路径直接拒，不静默降级成 stem 查找
+    stem = Path(fname).stem
+    if not stem or stem in (".", ".."):
+        return None
+    try:
+        children = sorted(parse_dir.iterdir())
+    except OSError:
+        return None
+    for child in children:
+        if not child.is_dir():
+            continue
+        c = (child / (stem + ".md")).resolve()
+        if c.is_file() and parse_dir in c.parents:
+            return c
+    return None
+
+
 def _read_json(path: Path):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -312,8 +341,8 @@ def make_handler(work: Path, token: str, state: dict):
                     line = int(qs.get("line", 0) or 0)
                 except ValueError:
                     line = 0
-                target = (parse_dir / fname).resolve() if fname else None
-                if not fname or not target or parse_dir not in target.parents or not target.is_file():
+                target = _resolve_parse_file(parse_dir, fname)
+                if target is None:
                     self._json({"ok": False, "error": "文件不在解析产物范围内或不存在"}, 404)
                     return
                 lines = target.read_text(encoding="utf-8", errors="replace").split("\n")

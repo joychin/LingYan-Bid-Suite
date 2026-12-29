@@ -65,9 +65,10 @@ def _sibling_scripts(name: str) -> Path:
 _DOCX_SCRIPTS = _sibling_scripts("tender-docx")
 sys.path.append(str(_DOCX_SCRIPTS))
 from docx_toolkit import (  # noqa: E402
-    _LOWER_RE, _cn_amount, _num, _work_docx, allow_format_set, build_tree, cell_text_full,
-    ff_outline_tpl, ff_tpl_registry, format_fidelity, format_findings, guard_dump_path, inspect_docx,
-    inspect_files, iter_blocks, para_text_full, parse_outline, require_docx, sanitize_name,
+    _LOWER_RE, _ROW_PLACEHOLDER, _cn_amount, _num, _work_docx, allow_format_set, build_tree,
+    cell_text_full, ff_outline_tpl, ff_tpl_registry, format_fidelity, format_findings,
+    guard_dump_path, inspect_docx, inspect_files, iter_blocks, para_text_full, parse_outline,
+    require_docx, sanitize_name,
 )
 
 # python-docx 惰性加载：顶层 import 会让未装依赖的环境（沙箱评测、纯净解释器）
@@ -257,7 +258,10 @@ def load_user_rules(work: Path) -> list[tuple[str, str]]:
     """读 work/用户要求.md → [(小节, 条目原文)]；没有文件、读不出或没有条目返回空表。
 
     ## / ### 标题设小节名，# 标题清空；列表符（- * + 1.）起一条，其余非空行并入上一条
-    （续行）；第一个标题之前的说明文字不读。先按 UTF-8（去 BOM）读，失败退 GB18030——
+    （续行）；第一个标题之前的说明文字不读。Markdown 表格行也读：表头认「要求／事项」列，
+    数据行只取那一列照抄（其余列是模型自己的处理说明，不进条目；没有该列的表格整张跳过
+    ——2026-12-29 D05 真跑：模型把两条要求写成「日期｜要求｜适用范围｜落实方式」四列表，
+    原解析器读出 0 条，〔用户要求〕块消失）。先按 UTF-8（去 BOM）读，失败退 GB18030——
     用户在中文 Windows 的记事本里改过这份文件，不能让整个校验跟着崩。
     """
     path = Path(work) / RULES_RELPATH
@@ -281,16 +285,43 @@ def load_user_rules(work: Path) -> list[tuple[str, str]]:
             text = raw.decode("utf-8-sig", errors="replace")
     rules: list[tuple[str, str]] = []
     group = ""
+    table_hdr: list[str] | None = None   # 当前 Markdown 表的表头；None＝不在表里
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line:
             continue
         if line.startswith("##"):
             group = line.lstrip("#").strip()
+            table_hdr = None
             continue
         if line.startswith("#"):
             group = ""
+            table_hdr = None
             continue
+        if line.startswith("|") or line.startswith("｜"):
+            cells = [c.strip() for c in re.split(r"[|｜]", line)]
+            if cells and cells[0] == "":
+                cells = cells[1:]
+            if cells and cells[-1] == "":
+                cells = cells[:-1]
+            if not cells:
+                continue
+            if all(re.fullmatch(r":?-{2,}:?", c) for c in cells):
+                continue                      # 表头分隔行
+            if table_hdr is None:
+                table_hdr = cells             # 首个表行按表头处理
+                continue
+            take = None
+            for i, h in enumerate(table_hdr):
+                if ("要求" in h or "事项" in h) and i < len(cells) and cells[i]:
+                    take = i
+                    if "事项" in h and "要求" not in h and i + 1 < len(cells) and cells[i + 1]:
+                        take = i + 1          # 「事项｜内容」键值形态：取值列
+                    break
+            if take is not None:
+                rules.append((group, cells[take]))
+            continue
+        table_hdr = None
         m = _RULE_BULLET.match(line)
         if m:
             if m.group(1).strip():
@@ -1354,6 +1385,11 @@ def scoring_index_gaps(work: Path, gdocs: dict, registry: dict, nodes: list[dict
                 if ri <= hr:
                     continue
                 cells = row.cells
+                # 整行跨列合并＝分组行（「商务分」「技术分」），不是评分项行——不计入
+                # 「页码为空」（2026-12-29 opencode 真机：云栖索引表分组行＋模板空行
+                # 全被算成「另有 6 行页码为空」）；全空模板行保留提醒「不用的空行删掉」。
+                if len(cells) > 1 and len({id(c._tc) for c in cells}) == 1:
+                    continue
                 page = cell_text_full(cells[page_g]).strip() if page_g < len(cells) else ""
                 body = norm("".join(cell_text_full(c) for g, c in enumerate(cells) if g != page_g))
                 hit = [cid for cid, e in scores if _item_core(e["text"]) in body]
@@ -1573,8 +1609,15 @@ def _check_deviation(files: list, ctx: dict) -> tuple[str, list[str]]:
             if not cols:
                 continue
             for ri, row in enumerate(t.rows[1:], 2):
-                n_rows += 1
                 cells = row.cells
+                # 整行跨列合并＝分组标题行（「一、交付要求」这类），不是数据行；全空行＝
+                # 模板预留行（2026-12-29 opencode 真机：云栖偏离表 3 个合并分组行被当成
+                # 「认不出的值」数据行，DQ-06/DQ-11 误报读不出）。数据行的空格照旧计。
+                if len(cells) > 1 and len({id(c._tc) for c in cells}) == 1:
+                    continue
+                if not any(cell_text_full(c).strip() for c in cells):
+                    continue
+                n_rows += 1
                 val = norm("".join(cell_text_full(cells[g]) for g in cols if g < len(cells)))
                 if val in _BLANK_VAL:
                     n_blank += 1
@@ -1745,15 +1788,19 @@ def format_blank_hints(work: Path, gdocs: dict) -> list[str]:
 
 def _promise_value(work: Path, key: str) -> str:
     """承诺清单（work/body/关键事实与承诺.md，「事项｜值｜说明」行）取值：事项含 key 的
-    第一行取值列。读不出为空——清单是唯一事实源，清单上没有就当没有。"""
+    第一行取值列。Markdown 半角表格与全角「｜」竖线两种写法都认（模板示例与 agent 产物是
+    半角表格——2026-12-29 opencode 真机：只认全角时主体行读成空，登记库在而残留扫描静默
+    跳过，还谎称「承诺清单没有投标主体行」）。值是占位（待补／—／？）不算读到；
+    读不出为空——清单是唯一事实源，清单上没有就当没有。"""
     p = work / "body" / "关键事实与承诺.md"
     try:
-        for ln in p.read_text(encoding="utf-8").splitlines():
-            if key not in ln or "｜" not in ln:
+        for ln in p.read_text(encoding="utf-8-sig").splitlines():
+            if "|" not in ln and "｜" not in ln:
                 continue
-            parts = [x.strip() for x in ln.split("｜")]
-            if parts and key in parts[0] and len(parts) >= 2 and parts[1]:
-                return parts[1]
+            cells = [x.strip() for x in re.split(r"[|｜]", ln)]
+            for i, c in enumerate(cells[:-1]):
+                if c and key in c and cells[i + 1] and not _ROW_PLACEHOLDER.match(cells[i + 1]):
+                    return cells[i + 1]
     except Exception:  # noqa: BLE001
         pass
     return ""
@@ -2017,7 +2064,9 @@ _PREFLIGHT_DIRECTIVE = ("[G6 指令] 递交前自检有 {k} 处红灯——先�
 
 def format_preflight(pre: dict) -> str:
     """〔递交前自检〕块：一行计数，下面逐条列红灯与人工核对清单（读不出已进提示行，不重复）。
-    模型常只看回显的尾巴——红灯同时进问题清单，结论行后面还会再列一遍。"""
+    模型常只看回显的尾巴——红灯同时进问题清单，结论行后面还会再列一遍。末尾固定一行
+    [收尾汇报·照抄]：四组计数可直接逐字复制（2026-12-29 opencode 真机：模型凭记忆转述把
+    「负偏离·读不出」写成「通过 4 项（…负偏离…）」，还漏报两条读不出）。"""
     n = {k: len(pre.get(k) or []) for k in ("red", "unreadable", "passed", "manual")}
     lines = [f"〔递交前自检〕红灯 {n['red']}／读不出 {n['unreadable']}／通过 {n['passed']}"
              f"／人工核对 {n['manual']} 项（废标清单里标了自检项的条款，逐条在节文件上核）"]
@@ -2025,6 +2074,9 @@ def format_preflight(pre: dict) -> str:
     if pre.get("manual"):
         lines.append("  📋 人工核对（脚本核不了，收尾汇报原样置顶）：")
         lines += [f"    - {m}" for m in pre["manual"]]
+    lines.append(f"[收尾汇报·照抄] 递交前自检：红灯 {n['red']}／读不出 {n['unreadable']}／"
+                 f"通过 {n['passed']}／人工核对 {n['manual']}——收尾汇报以本行为准逐字转述，"
+                 f"读不出不是通过，逐条写明「请人工核对」。")
     return "\n".join(lines)
 
 

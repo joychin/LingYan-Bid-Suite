@@ -466,6 +466,12 @@ function switchTab(name) {
   history.replaceState(null, "", "#tab=" + name);
 }
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+/* 同文档 hash 变化也要切 tab（2026-12-29 真机：页面开着时点对话里的 #tab=guide / #tab=promise
+   深链只改 hash 不换内容——用户看到的还是旧 tab） */
+window.addEventListener("hashchange", () => {
+  const hh = (location.hash.match(/tab=(\w+)/) || [])[1];
+  if (hh && ["overview", "tree", "guide", "promise"].includes(hh)) switchTab(hh);
+});
 /* 首访引导条：只在第一次出现，「知道了」/✕ 都算已读 */
 $("#ov-tree-go").onclick = () => switchTab("tree");
 (function () {

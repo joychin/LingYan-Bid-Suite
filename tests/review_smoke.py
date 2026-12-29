@@ -44,6 +44,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -428,10 +431,54 @@ def t16():
     # 对照：服务由另一次调用起（_start_server 是另一个会话）时，本进程组不同——R11b 已证给直链
 
 
+def t17():
+    """context 路由按解析目录解析（2026-12-29 opencode 真机）：解析产物在
+    work/parse/<源文件名>/<stem>.md 子目录里，路由原来只在 work/parse/ 根下找 fname——
+    评审台「点标签看原文」的原文上下文对真实工作区永远 404（传 .docx 名与 .md 名都一样）。"""
+    work = Path(tempfile.mkdtemp(prefix="review-smoke-context-")).resolve()
+    stem = "招标文件-数据公式标注项目"
+    pdir = work / "parse" / f"{stem}.docx"
+    pdir.mkdir(parents=True)
+    md = pdir / f"{stem}.md"
+    md.write_text("\n".join(f"第{i}行 内容{i}" for i in range(1, 21)), encoding="utf-8")
+    pd = (work / "parse").resolve()
+    f = serve_review._resolve_parse_file(pd, f"{stem}.docx")
+    check("R17a docx 名映射到 parse/<源目录>/<stem>.md", f == md, str(f))
+    f = serve_review._resolve_parse_file(pd, f"{stem}.docx/{stem}.md")
+    check("R17b 相对子路径（parse/<目录>/<stem>.md）也能解析", f == md, str(f))
+    check("R17c 路径穿越拒绝", serve_review._resolve_parse_file(pd, f"../{stem}.md") is None, "")
+    check("R17d 不存在的文件返回 None", serve_review._resolve_parse_file(pd, "没有.docx") is None, "")
+    proc, base = _start_server(work)
+    try:
+        if not base:
+            check("R17e 服务未就绪", False, "healthz 未应答")
+            return
+
+        def get(qs):
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req = urllib.request.Request(base + "context?" + qs)
+            try:
+                with opener.open(req, timeout=5) as r:
+                    return r.status, json.loads(r.read().decode("utf-8"))
+            except urllib.error.HTTPError as e2:
+                return e2.code, json.loads(e2.read().decode("utf-8") or "{}")
+
+        st, body_j = get("file=" + urllib.parse.quote(f"{stem}.docx") + "&line=3")
+        texts = " ".join(x.get("text", "") for x in body_j.get("lines") or [])
+        check("R17f HTTP context：docx 名拿到原文切片（行号窗口含第 3 行前后）",
+              st == 200 and body_j.get("ok") and "第3行" in texts and "第2行" in texts and "第4行" in texts,
+              f"{st} {str(body_j)[:160]}")
+        st, body_j = get("file=" + urllib.parse.quote("没有.docx") + "&line=1")
+        check("R17g 不存在的文件 404 且明说", st == 404 and not body_j.get("ok"),
+              f"{st} {str(body_j)[:120]}")
+    finally:
+        _kill(proc)
+
+
 for _name, _fn in [("R01", t01), ("R02", t02), ("R03", t03), ("R04", t04),
                    ("R05", t05), ("R06", t06), ("R07", t07), ("R08", t08), ("R09", t09),
                    ("R11", t11), ("R12", t12), ("R13", t13), ("R14", t14),
-                   ("R15", t15), ("R16", t16)]:
+                   ("R15", t15), ("R16", t16), ("R17", t17)]:
     run(_name, _fn)
 
 print(f"\n{len(PASS)} 通过 / {len(FAIL)} 失败")
