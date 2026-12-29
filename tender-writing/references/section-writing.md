@@ -9,6 +9,12 @@
 以文件现状为准，不凭会话里的旧读数写作；指引行与目录树对不上时以目录树为准
 并按 outline-cleanup 增量走查处理。
 
+## 批量建节的中间文件放 work/tmp/
+
+用脚本批量造节（先写内容 JSON 再循环调 create/revise）时，中间 JSON／spec 一律放
+`work/tmp/`，用完清掉——`work/body/` 只放节文件与 写作指引.md、关键事实与承诺.md，
+assemble 会对 body/ 下的目录点名（2026-12-29 真机：30 个中间 JSON 留在 body/_json/）。
+
 ## 工具链速查（docx_toolkit 全参数见脚本 --help）
 
 ```bash

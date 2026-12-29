@@ -6813,6 +6813,100 @@ def e144():
           rules == [], str(rules)[:200])
 
 
+def e145():
+    """用户要求里的字数区间要照办（2026-12-29 opencode 真机：用户说「每节 300 到 500 字」，
+    26 个方案节里 15 节不足 300 字，收尾没提——要求记进了文件但没有机制核）。只对写作指引
+    里标「推理撰写」的节核（封面/目录不算、格式件不算）；低于下限/超上限各一条提示，提示级
+    不拦；用户没给区间或没有指引时输出不变（阴性）。"""
+    sys.path.insert(0, str(ROOT / "tender-docx" / "scripts"))
+    import docx_toolkit as _dt
+    _dt.require_docx()
+    sys.path.insert(0, str(ROOT / "tender-writing" / "scripts"))
+    import check_writing
+    check_writing._load_docx()   # 直调引擎函数：先初始化惰性全局（C24f 同款教训）
+    work = WORK / "e145"
+    (work / "body").mkdir(parents=True, exist_ok=True)
+    rules = [("", "[全篇] 每节正文写简短一些，300 到 500 字就够")]
+    check("E145a 区间提取：用户要求条目里的「300 到 500 字」→ (300, 500)",
+          check_writing._user_length_range(rules) == (300, 500),
+          str(check_writing._user_length_range(rules)))
+    check("E145b 没给区间返回 None（阴性口径）",
+          check_writing._user_length_range([("", "全文别用「我们」")]) is None, "")
+    (work / "body" / "写作指引.md").write_text(
+        "| 节 | 模式 | 依据 | 素材 | 图示 | 缺口/备注 |\n|---|---|---|---|---|---|\n"
+        "| 甲节 | 推理撰写 | SCORE-04 | — | — | — |\n"
+        "| 乙节 | 格式跟随 | TPL-01 | — | — | — |\n"
+        "| 封面 | 推理撰写 | TPL-01 | — | — | 排版页 |\n", encoding="utf-8")
+    modes = check_writing._guide_modes(work)
+    check("E145c 指引模式表：推理撰写的节名进目标、格式跟随不进",
+          set(modes) == {"甲节", "乙节", "封面"} and modes["甲节"] == "推理撰写", str(modes))
+    def mk(name, chars):
+        d = Document()
+        d.add_paragraph("甲" * chars)
+        d.save(str(work / "body" / f"{name}.docx"))
+    mk("甲节", 200)
+    mk("乙节", 50)
+    mk("封面", 90)
+    texts = {work / "body" / "甲节.docx": check_writing.docx_text(work / "body" / "甲节.docx"),
+             work / "body" / "乙节.docx": check_writing.docx_text(work / "body" / "乙节.docx"),
+             work / "body" / "封面.docx": check_writing.docx_text(work / "body" / "封面.docx")}
+    warnings: list[str] = []
+    check_writing._check_user_length(work, rules, texts, warnings)
+    joined = "\n".join(warnings)
+    check("E145d 低于下限的推理撰写节被点名（带字数），格式件与封面不算、达标的节不点名",
+          any("300–500 字" in w and "甲节（200" in w for w in warnings)
+          and all("乙节" not in w and "封面" not in w for w in warnings), joined[:300])
+    mk("甲节", 520)
+    texts[work / "body" / "甲节.docx"] = check_writing.docx_text(work / "body" / "甲节.docx")
+    warnings.clear()
+    check_writing._check_user_length(work, rules, texts, warnings)
+    check("E145e 超上限也点名（提示压缩或拆节）",
+          any("超过上限" in w and "甲节（520" in w for w in warnings), joined[:200] + str(warnings))
+    mk("甲节", 400)
+    texts[work / "body" / "甲节.docx"] = check_writing.docx_text(work / "body" / "甲节.docx")
+    warnings.clear()
+    check_writing._check_user_length(work, rules, texts, warnings)
+    check("E145f 区间内零输出（不唠叨）", warnings == [], str(warnings))
+    rules2 = [("", "全文别用「我们」")]
+    warnings.clear()
+    check_writing._check_user_length(work, rules2, texts, warnings)
+    check("E145g 用户没给区间：输出不变（阴性）", warnings == [], str(warnings))
+    (work / "body" / "写作指引.md").unlink()
+    warnings.clear()
+    check_writing._user_length_range(rules) and check_writing._check_user_length(
+        work, rules, texts, warnings)
+    check("E145h 没有写作指引：跳过不误伤（输出不变）", warnings == [], str(warnings))
+
+
+def e146():
+    """assemble 点名 body/ 下「不是产物」的目录（2026-12-29 opencode 真机：模型批量建节的
+    中间 JSON 留在 work/body/_json/，30 个文件混在交付目录里）。单册形态 body/ 下的任何目录
+    都点名（产物全是根下平铺文件）；多册形态册目录是产物、只点册之外的目录；给出去处
+    （work/tmp/）。"""
+    outline = "# 响应文件：投标文件\n## 目录\n- 封面\n- 目录\n- 甲节\n"
+    work, _ = make_work("body临时目录", outline, ["甲节"])
+    jdir = work / "body" / "_json"
+    jdir.mkdir()
+    (jdir / "甲节.json").write_text("{}", encoding="utf-8")
+    code, out = tk("assemble", "--work", work)
+    check("E146a 单册：body/ 下的 _json 目录被点名，带去处（work/tmp/）",
+          code == 0 and "body/ 下有目录「_json/」" in out and "work/tmp/" in out, out[-400:])
+    outline2 = ("# 响应文件：甲册\n## 目录\n- 封面\n- 目录\n- 甲节\n\n"
+                "# 响应文件：乙册\n## 目录\n- 封面\n- 目录\n- 乙节\n")
+    work2, _ = make_work("body多册目录", outline2, [])
+    for vol, leaf in (("甲册", "甲节"), ("乙册", "乙节")):
+        vd = work2 / "body" / vol
+        vd.mkdir(parents=True, exist_ok=True)
+        code_s, out_s = tk("create", vd / f"{leaf}.docx", "--title", leaf, "--body",
+                           body(f"e146-{leaf}", [{"text": _LSENT2}]))
+        assert code_s == 0, out_s
+    (work2 / "body" / "_json").mkdir()
+    code, out = tk("assemble", "--work", work2)
+    check("E146b 多册：册目录不点名，册之外的 _json 目录点名",
+          code == 0 and "甲册/」" not in out and "乙册/」" not in out
+          and "body/ 下有目录「_json/」" in out, out[-400:])
+
+
 if __name__ == "__main__":
     for name, fn in (("E01", e01), ("E02", e02), ("E03", e03), ("E04", e04), ("E05", e05), ("E06", e06),
                      ("E07", e07), ("E08", e08), ("E09", e09), ("E10", e10), ("E11", e11), ("E12", e12),
@@ -6847,7 +6941,7 @@ if __name__ == "__main__":
                      ("E131", e131), ("E132", e132), ("E133", e133), ("E134", e134),
                      ("E135", e135), ("E136", e136), ("E137", e137), ("E138", e138), ("E139", e139),
                      ("E140", e140), ("E141", e141), ("E142", e142), ("E143", e143),
-                     ("E144", e144)):
+                     ("E144", e144), ("E145", e145), ("E146", e146)):
         run(name, fn)
     print(f"\n{len(PASS)} 通过 / {len(FAIL)} 失败")
     for f_ in FAIL:

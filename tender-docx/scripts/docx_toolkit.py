@@ -5637,6 +5637,14 @@ def cmd_assemble(args) -> None:
             if f.name.startswith(("整本-", "~$", ".~")) or f in used_files or f in container_files:
                 continue
             warnings.append(f"目录外文件：{f.as_posix()}（不在目录树中，未并入）")
+        # body/ 下「不是产物」的目录点名（2026-12-29 真机：批量建节的中间 JSON 留在
+        # body/_json/，30 个文件混进交付目录）。单册的产物全在 body 根下平铺；多册的册
+        # 目录是产物，册之外的目录才点名；给去处（work/tmp/）。
+        vol_dirs = {sanitize_name(v["name"]) for v in volumes} if multi else set()
+        for child in sorted(body_dir.iterdir()):
+            if child.is_dir() and child.name not in vol_dirs:
+                warnings.append(f"body/ 下有目录「{child.name}/」——不是产物（批量建节的中间文件"
+                                f"放 work/tmp/），写完清掉")
         # 批注迁移 + 打开自动刷新域（目录出真页码）+ 前置整节不编页码（封面/
         # 前置/目录页），正文节页码自 1 重起（2026-11-20 拍板：行业惯例）
         n_comments = _merge_comments(master, used_files)

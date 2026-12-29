@@ -340,6 +340,91 @@ def format_user_rules(rules: list[tuple[str, str]], head: str) -> str:
     return "\n".join(lines)
 
 
+_LEN_RANGE = re.compile(r"(\d{2,4})\s*[-–—~～至到]\s*(\d{2,4})\s*字")
+
+
+def _user_length_range(rules: list[tuple[str, str]]) -> tuple[int, int] | None:
+    """用户要求条目里的字数区间（「每节正文写简短一些，300 到 500 字就够」）→ (下限, 上限)；
+    没给区间返回 None。只认两数区间——「至少 X 字」「X 字左右」这类单边说法不核。"""
+    for _, text in rules:
+        m = _LEN_RANGE.search(text)
+        if m:
+            lo, hi = int(m.group(1)), int(m.group(2))
+            if 0 < lo < hi:
+                return lo, hi
+    return None
+
+
+def _guide_modes(work: Path) -> dict[str, str]:
+    """写作指引 → {节名: 模式}（缺文件或没有「模式」列表头返回空表——阴性口径）。"""
+    rows = table_rows(_read(work / "body" / "写作指引.md"))
+    if not rows or not any("模式" in c for c in rows[0]):
+        return {}
+    out: dict[str, str] = {}
+    for r in rows[1:]:
+        r = (r + [""] * 2)[:2]
+        if r[0].strip():
+            out[r[0].strip()] = r[1].strip()
+    return out
+
+
+def _check_user_length(work: Path, rules: list[tuple[str, str]],
+                       texts: dict, warnings: list[str]) -> None:
+    """用户要求条目里写了「300 到 500 字」这类区间时，对写作指引标「推理撰写」的节核篇幅
+    （封面/目录与格式件不算；多册按「册名/节名」键对上）。低于下限/超上限各一条提示，提示级
+    不拦；用户没提字数、没有指引时零输出（阴性）。2026-12-29 opencode 真机：用户说了
+    「每节 300 到 500 字」，26 个方案节里 15 节不足 300 字，收尾没提。"""
+    _load_docx()
+    rng = _user_length_range(rules)
+    if not rng:
+        return
+    modes = _guide_modes(work)
+    targets = {n for n, m in modes.items() if "推理" in m and n not in ("封面", "目录")}
+    if not targets:
+        return
+    lo, hi = rng
+    below: list[str] = []
+    above: list[str] = []
+    for p, (full, _) in texts.items():
+        key = p.stem if p.parent.name == "body" else f"{p.parent.name}/{p.stem}"
+        if key not in targets and p.stem not in targets:
+            continue
+        n = len(re.sub(r"\s+", "", full))
+        if n < lo:
+            below.append(f"{p.stem}（{n} 字）")
+        elif n > hi:
+            above.append(f"{p.stem}（{n} 字）")
+    if below:
+        more = "…" if len(below) > 8 else ""
+        warnings.append(f"用户要求正文 {lo}–{hi} 字：{len(below)} 节低于下限"
+                        f"（{'、'.join(below[:8])}{more}）——对照评分要点把措施细节补实；"
+                        f"用户没提字数要求时不核这条")
+    if above:
+        more = "…" if len(above) > 8 else ""
+        warnings.append(f"用户要求正文 {lo}–{hi} 字：{len(above)} 节超过上限"
+                        f"（{'、'.join(above[:8])}{more}）——压缩或把内容拆到别的节")
+
+
+def _check_user_length_section(work: Path, section: Path,
+                               rules: list[tuple[str, str]], warnings: list[str]) -> None:
+    """单节自查的字数区间版：本节在指引里标「推理撰写」且区间外才提示（区间内零输出）。"""
+    _load_docx()
+    rng = _user_length_range(rules)
+    if not rng:
+        return
+    modes = _guide_modes(work)
+    mode = modes.get(section.stem)
+    if not mode or "推理" not in mode or section.stem in ("封面", "目录"):
+        return
+    text, _ = docx_text(section)
+    n = len(re.sub(r"\s+", "", text))
+    lo, hi = rng
+    if n < lo:
+        warnings.append(f"用户要求正文 {lo}–{hi} 字：本节 {n} 字，低于下限——对照评分要点把措施细节补实")
+    elif n > hi:
+        warnings.append(f"用户要求正文 {lo}–{hi} 字：本节 {n} 字，超过上限——压缩或把内容拆到别的节")
+
+
 def _resolve_source(cell: str, last_file: str) -> tuple[str, str, int | None]:
     """出处线索 → (展示串, 文件名, 首行号)。「同文件」回填最近出现的文件名。"""
     cell = (cell or "").strip()
@@ -1182,6 +1267,11 @@ def check_section(work: Path, section: Path, allow: set[str] | None = None) -> t
                     warnings.append(f"疑似残留（素材文件名主干出现在正文）：{stem_hint}——逐条核对，通用术语在收尾说明")
     # 格式件保真（红线）：挂了 TPL 的节，节内表格须与招标原件格式表同一网格
     issues += format_fidelity(work, allow=allow, only=section)
+    # 用户要求字数区间（提示级）：本节标「推理撰写」且区间外才提示
+    try:
+        _check_user_length_section(work, section, load_user_rules(work), warnings)
+    except Exception as exc:
+        warnings.append(f"用户要求字数核对未能执行（{type(exc).__name__}）——请人工对照指引核对本节篇幅")
     return issues, warnings
 
 
@@ -1983,6 +2073,13 @@ def check_global(work: Path, old_names: list[str], allow: set[str] | None = None
                              encoding="utf-8")
     else:
         warnings.append("关键事实与承诺.md 不存在，承诺比对跳过")
+
+    # 用户要求里的字数区间照办核（提示级，2026-12-29 真机：说了「300 到 500 字」15 节不足
+    # 下限而收尾没提）——只对指引标「推理撰写」的节核，没提字数/没有指引时零输出
+    try:
+        _check_user_length(work, load_user_rules(work), texts, warnings)
+    except Exception as exc:
+        warnings.append(f"用户要求字数核对未能执行（{type(exc).__name__}）——请人工对照指引核对各节篇幅")
 
     # 节间查重（先剔样板：出现在 ≥max(3, ⌈节数/3⌉) 的 10 字 shingle 视为落款/
     # 格式套语。真实项目实测：落款/封面类样板常只覆盖约半数节（如 17/33），

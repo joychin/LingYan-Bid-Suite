@@ -358,6 +358,17 @@ def collect_payload(work: Path) -> dict:
             decisions = {}
     registry, scores = _registry_payload(work)
     disq_n, disq_top = _disq_payload(work)
+    # 总览待办卡计数（2026-12-29 真机：交付后总览显示「当前没有待确认事项」，红灯与批注
+    # 只在进度页——用户只看总览会误以为无事待办）：递交前自检红灯数 + 未销号批注数
+    chk = None
+    _cp = work / "review" / "check-result.json"
+    if _cp.is_file():
+        try:
+            chk = json.loads(_cp.read_text(encoding="utf-8"))
+        except Exception:
+            chk = None
+    preflight_red = len((chk or {}).get("preflight", {}).get("red") or [])
+    comments_open = len(_comments_scan(work))
 
     def sha_or(relpath: str) -> str:
         p = work / relpath
@@ -383,6 +394,8 @@ def collect_payload(work: Path) -> dict:
         "written_keys": _written_keys(work, guide_rows),
         "decisions": {"gates": decisions.get("gates", []),
                       "clarifications": decisions.get("clarifications", {})},
+        "preflight_red": preflight_red,
+        "comments_open": comments_open,
         "draft": None,
     }
 

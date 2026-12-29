@@ -7,7 +7,7 @@
 **投标工作的武器库。招标文件进，能投的标书出。**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.8.2-blue.svg)](listing/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.8.3-blue.svg)](listing/CHANGELOG.md)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-informational)
 ![Network](https://img.shields.io/badge/%E8%84%9A%E6%9C%AC%E7%BD%91%E7%BB%9C%E8%AF%B7%E6%B1%82-%E9%9B%B6-success)
 [![WorkBuddy](https://img.shields.io/badge/WorkBuddy-%E5%B7%B2%E5%AE%9E%E6%88%98-success)](https://www.workbuddy.cn/share/asset?shareCode=JIslyfswS7FcXXlxfaUoSe&sig=VUHyOC5MWRmHVi7Z)
@@ -145,7 +145,7 @@ pip install python-docx pypdfium2 docxcompose Pillow pypdf
 
 然后把技能交给你的 Agent，两条路：
 
-- 下载 [tender-writing-suite-2.8.2.zip](https://github.com/joychin/LingYan-Bid-Suite/releases/download/v2.8.2/tender-writing-suite-2.8.1.zip)，在 WorkBuddy 里点「添加技能 → 上传技能」，选这个 zip；
+- 下载 [tender-writing-suite-2.8.3.zip](https://github.com/joychin/LingYan-Bid-Suite/releases/download/v2.8.3/tender-writing-suite-2.8.1.zip)，在 WorkBuddy 里点「添加技能 → 上传技能」，选这个 zip；
 - 或者把这个 zip 解压到 Agent 的技能目录下，放进一个叫 `tender-writing-suite/` 的文件夹。我们装过的位置：ZCode 是 `~/.zcode/skills/`，WorkBuddy 是 `~/.workbuddy/skills/`（Windows 在你的用户目录下）。
 
 下载不动的话，从源码自己打包。打包脚本只用 Python 自带的东西：

@@ -838,6 +838,18 @@ def main() -> int:
           and "DQ-" not in copyline and "读不出不是通过" in copyline,
           f"{copyline[:220]} | json={counts}")
 
+    # 总览待办卡计数（2026-12-29 真机：交付后总览显示「当前没有待确认事项」，3 条红灯与
+    # 18 条批注只在进度页——用户只看总览会误以为无事待办）：评审台 payload 带红灯数与
+    # 未销号批注数，有待处理时待办卡出一张「去进度面板」的卡
+    import shutil as _sh
+    _sh.copy(js26, wb / "review" / "check-result.json")
+    code, out = _run(BR, "--work", wb, "--pages", "all")
+    wb_html = (wb / "review" / "评审台.html").read_text(encoding="utf-8")
+    check("C26o 评审台 payload 带递交前自检红灯数与未销号批注数，模板有待办卡分支",
+          code == 0 and '"preflight_red":' in wb_html and '"comments_open":' in wb_html
+          and "递交前自检红灯" in wb_html and "去进度面板" in wb_html,
+          f"exit={code} keys={[k for k in ('preflight_red', 'comments_open') if k in wb_html]}")
+
     # ---- C27 阴性对照：登记表是旧形态（基线工作区）——评分线、递交前自检、派发展开一概不出现 ----
     marks = ("〔递交前自检〕", "[收尾汇报·照抄]", "篇幅偏薄", "评分索引表 缺", "页码为空", "格式件空格", "落点形态", "评分对账")
     outs27 = {"analysis": cw("--work", work, "--analysis"), "outline": cw("--work", work, "--outline")}
