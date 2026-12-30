@@ -123,6 +123,9 @@ python3 tests/engine_smoke.py        # 引擎回归电池 E01–E112（内容保
                                      #   E158–E162 第二批（copy-from 合并同名标题+禁删 H1／inspect 非预期
                                      #   横向页／偏离表 ≥60 行篇幅提示／pagemap 纯标题有序+索引表回填闭环／
                                      #   评分项名按 evaluation.md+来源标注 匹配落点章）；
+                                     #   E163–E167 第三批（篇幅绝对下限／revise --batch 批量接口／
+                                     #   comment --kind blocker|note／inspect 贴入位单列待补附件位／
+                                     #   退出码拆 blockers 非零·pending_gaps 归零）；
                                      #   改 docx_toolkit 前先补失败用例；E24/E29/E34/E63/E76h 靠 LibreOffice，缺了记失败不跳过
 python3 tests/review_smoke.py        # 评审台服务生命周期电池 R01–R16（零第三方依赖，跨平台）；
                                      #   动 serve_review 的探活/关停、build_review 的交付链接回显前先补失败用例
@@ -239,6 +242,18 @@ python3 listing/build_package.py     # 发版打包：产出 out-zips/tender-wri
   非预期横向页（节文件横向白名单，`_landscape_audit`，E159）；偏离表铺到 60 行以上提示
   篇幅失控（E160）；`tender-writing/SKILL.md` 播报不再硬编码「35 节 35 行」。改之前先看
   `tests/engine_smoke.py`（E158–E162）与 `tests/chain_smoke.py`（C13 的 pagemap 形态）。
+- **校验状态松绑与批注分级（2026-12-30 第三批，用户未回口径按推荐落地）**：
+  篇幅检查 `score_landing_hints` 加绝对下限 100 字/分（跨项比值只在绝对值也薄时才提示——
+  消除"40 分项 vs 15 分项互比"的灌字压力，E163）；`revise --batch ops.json` 批量接口（一次开档
+  顺序执行最后落盘，任一条报错整批不写盘；`_apply_revise(doc, args, save=)` 抽出共享，E164）；
+  `comment --kind blocker|note`（author 区分「标书待办」/「标书备注」，`_merge_comments` 随源
+  保留 author 不降级）；`inspect` 把「贴入位还在」从确定缺陷改为 `scope["paste_pending"]` 单列
+  「待补附件位」清单（预期状态不占确定缺陷名额，E166）；`check_writing` 全局退出码拆分——
+  递交前自检红灯（缺料/未拍板）从退出码 1 改为退出码 0（`[校验通过·待补材料]` 逐条列出、
+  preflight 指令照常），格式件被改等 blocker 仍退出码 1；DQ 自检项护栏——`check_analysis` 对
+  摘要含照抄/复制/套用/抄袭但自检项=必交件齐全的行给提示（改「—」+文件内人工），
+  `build_review` 硬门槛过滤方案原创性类条款（E165/E167、C33c）。改之前先看
+  `tests/engine_smoke.py`（E163–E167）与 `tests/chain_smoke.py`（C33c）。
 - **文档检查只读不拦**（`docx_toolkit inspect`；`check_writing` 的单节自查与全局校验
   后面跟同一段，不改变退出码）：结果 = 一行结论 + 一张表（位置／问题／依据／确定还是
   疑似）+ 定位行 + 已检查范围，用户要求修订才动文件。检查自身出错只产出一条「没能

@@ -398,8 +398,8 @@ def main() -> int:
     t = time.time()
     os.utime(book2, (t - 10, t - 10))  # 整本拨早 10 秒：坐实「节文件在整本之后改过」
     code, out = tk("inspect", "--work", w2)
-    check("C19f 没重新合册：整本检查点名「整本比节文件旧」与「贴入位还在」",
-          code == 0 and "整本比节文件旧" in out and "贴入位还在" in out, f"exit={code} out={out[:400]}")
+    check("C19f 没重新合册：整本检查点名「整本比节文件旧」与「待补附件位」",
+          code == 0 and "整本比节文件旧" in out and "待补附件位" in out, f"exit={code} out={out[:400]}")
     code, out = tk("assemble", "--work", w2)
     code_i, out_i = tk("inspect", "--work", w2)
     check("C19g 重新合册后整本带上证书图、检查不再点名",
@@ -746,10 +746,10 @@ def main() -> int:
     js26 = WORK / "c26-result.json"
     code, out, j26 = gcheck(js26)
     pre = j26.get("preflight") or {}
-    check("C26a 必交件还是没料的壳＝红灯（退出码 1、块在提示行之前、结论行带红灯数、指令句改口）",
-          code == 1 and "〔递交前自检〕红灯 1／读不出 0／通过 4／人工核对 3 项" in out
+    check("C26a 必交件还是没料的壳＝红灯（退出码 0、块在提示行之前、结论行带红灯数、指令句改口）",
+          code == 0 and "〔递交前自检〕红灯 1／读不出 0／通过 4／人工核对 3 项" in out
           and "🔴 废标条款 04「未提供营业执照复印件」：「营业执照复印件」还是没料的壳（贴入位还在）——后果：响应文件无效" in out
-          and "[校验未通过] 共 1 处问题（其中递交前自检红灯 1 处）" in out
+          and "[校验通过·待补材料] 递交前自检红灯 1 处" in out
           and "[G6 指令] 递交前自检有 1 处红灯" in out
           and out.find("〔递交前自检〕") < out.find("⚠️"), out[-900:])
     check("C26b 人工核对清单压成摘要（文件内/递交时分计数，不逐条平铺；完整清单在 JSON 与页面；无关的不列）",
@@ -793,7 +793,7 @@ def main() -> int:
           out[-900:])
     check("C26g 偏离表一行负偏离（条款零容忍）＝红灯",
           "废标条款 03「采购需求出现负偏离」：偏离表里有 1 行负偏离（第 1 张表第 2 行「负偏离」）" in out, out[-900:])
-    check("C26h 四处红灯：结论行与指令句报 4 处", "（其中递交前自检红灯 4 处）" in out and "递交前自检有 4 处红灯" in out,
+    check("C26h 四处红灯：结论行与指令句报 4 处", "递交前自检红灯 4 处" in out and "递交前自检有 4 处红灯" in out,
           out[-900:])
     dqf = wb / "analysis" / "disqualification.md"
     good_dqf = dqf.read_text(encoding="utf-8")
@@ -894,8 +894,8 @@ def main() -> int:
     anchor = "| 成交后无正当理由拒签合同 | 成交供应商拒签 | 取消成交资格 | 招标文件.docx 第五章（L58） | — | 无关 |"
     dqf2.write_text(dq2_text.replace(
         anchor, anchor + "\n"
-        "| 未提交针对性方案 | 未提交与本项目有针对性的详尽方案 | 响应文件无效 | 同文件 第一章 | 必交件齐全 | 自动 |\n"
-        "| 缺少授权委托书 | 未提交法定代表人授权委托书 | 响应文件无效 | 同文件 第一章 | 必交件齐全 | 自动 |",
+        "| 未提交针对性方案 | 未提交与本项目有针对性的详尽方案 | 响应文件无效 | 同文件 第一章（L57-L59） | 必交件齐全 | 自动 |\n"
+        "| 缺少授权委托书 | 未提交法定代表人授权委托书 | 响应文件无效 | 同文件 第一章（L57-L59） | 必交件齐全 | 自动 |",
         1), encoding="utf-8")
     ol2 = kw2 / "outline" / "tender-response-docs.md"
     ot = ol2.read_text(encoding="utf-8")
@@ -995,7 +995,7 @@ def main() -> int:
     dq33 = kw33 / "analysis" / "disqualification.md"
     lines33 = dq33.read_text(encoding="utf-8").splitlines()
     pos33 = next(i for i, ln in enumerate(lines33) if ln.startswith("| 成交后无正当理由拒签合同 |"))
-    lines33.insert(pos33 + 1, "| 直接复制采购文件要求作为服务方案 | 服务方案照抄采购文件 | 响应文件无效 | 同文件 第一章 | 必交件齐全 | 自动 |")
+    lines33.insert(pos33 + 1, "| 直接复制采购文件要求作为服务方案 | 服务方案照抄采购文件 | 响应文件无效 | 同文件 第一章（L57-L59） | 必交件齐全 | 自动 |")
     dq33.write_text("\n".join(lines33) + "\n", encoding="utf-8")
     ol33 = kw33 / "outline" / "tender-response-docs.md"
     ol33.write_text(ol33.read_text(encoding="utf-8").replace(
@@ -1025,6 +1025,9 @@ def main() -> int:
           d05.get("state") == "red" and "没认出报价表" not in (d05.get("detail") or "")
           and ("空着" in (d05.get("detail") or "") or "金额格" in (d05.get("detail") or "")),
           str(d05)[:300])
+    code33a, out33a = cw("--work", kw33, "--analysis")
+    check("C33c 方案原创性类 DQ 挂「必交件齐全」：分析校验提示改为「—」+文件内人工",
+          code33a == 0 and "方案原创性" in out33a and "DQ-10" in out33a, out33a[-400:])
 
     print(f"\n=== chain_smoke：PASS {len(PASS)} / FAIL {len(FAIL)}（工作区 {WORK}）===")
     for f in FAIL:

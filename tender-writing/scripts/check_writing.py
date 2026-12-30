@@ -842,13 +842,16 @@ def _check_score_table(ti: int, header: list[str], rows: list[list[str]],
 
 
 def _check_dq_table(ti: int, header: list[str], rows: list[list[str]],
-                    structure: dict[str, str], issues: list[str]) -> None:
+                    structure: dict[str, str], issues: list[str],
+                    warnings: list[str]) -> None:
     """废标清单新列的校验（旧四列清单没有「核对方式」列，整段不跑）：两个枚举；自检项
-    不是「—」的条款由脚本自动核；机械核对要的参数（最高限价、响应有效期）须在 structure.md。"""
+    不是「—」的条款由脚本自动核；机械核对要的参数（最高限价、响应有效期）须在 structure.md；
+    方案原创性类条款挂「必交件齐全」给提示（机械核对核不了照抄）。"""
     ci_mode, ci_check = _hdr_col(header, "核对方式"), _hdr_col(header, "自检项")
     if ci_mode is None:
         return
     ci_text = _hdr_col(header, "条款摘要") or 0
+    ci_trig = _hdr_col(header, "触发条件")
     need_key = _PARAM_HAS
     for ri, r in enumerate(rows, 1):
         r = (r + [""] * len(header))[:len(header)]
@@ -862,6 +865,11 @@ def _check_dq_table(ti: int, header: list[str], rows: list[list[str]],
         if check not in ("", "—") and mode != "自动":
             issues.append(f"{where} 自检项不是「—」时核对方式必须是「自动」——脚本按自检项在节文件"
                           f"上核；核不了的，自检项写「—」、核对方式改「文件内人工」")
+        _semantics = f"{r[ci_text].strip()} {r[ci_trig].strip() if ci_trig is not None else ''}"
+        if check == "必交件齐全" and re.search(r"复制|照抄|套用|抄袭", _semantics):
+            warnings.append(f"{where} 条款是方案原创性/质量要求，不是缺材料——自检项写「—」、"
+                            f"核对方式改「文件内人工」；挂「必交件齐全」只能核文件在不在，"
+                            f"核不了照抄，硬门槛还会把它当缺材料要东西")
         key = need_key.get(check)
         if key and not _structure_value(structure, key):
             issues.append(f"{where} 自检项「{check}」要的参数在 structure.md 里没有——补一行 "
@@ -928,7 +936,7 @@ def check_analysis(work: Path) -> tuple[list[str], list[str]]:
             if fname == "evaluation.md":
                 _check_score_table(ti, header, t["rows"], issues, warnings)
             elif fname == "disqualification.md":
-                _check_dq_table(ti, header, t["rows"], structure, issues)
+                _check_dq_table(ti, header, t["rows"], structure, issues, warnings)
 
     for f in ANALYSIS_FILES:
         path = adir / f
@@ -1484,9 +1492,11 @@ def _landing_sections(work: Path, nodes: list[dict], cid: str) -> list[Path]:
 
 def score_landing_hints(work: Path, registry: dict, texts: dict) -> list[str]:
     """篇幅跟分值走（提示级）：方案章评分项按落点节文件汇总字数（段落加表格、合并格只算一次），
-    每分字数不到其他方案项中位数一半的点名。真实标定：之江同为 5 分的节 605–3,106 字；常州
-    售后服务方案 7 分 2,765 字，相邻 8–9 分项 7,130–11,861 字。评标按要点给分，薄了就是按
-    缺项扣。两个可比项时「中位数」就是另一项；节文件还没建的评分项不参与（漏写另有检查）。"""
+    每分字数不到其他方案项中位数一半、且低于绝对下限 100 字/分的才点名。真实标定：之江同为
+    5 分的节 605–3,106 字；常州售后服务方案 7 分 2,765 字，相邻 8–9 分项 7,130–11,861 字。
+    绝对下限是为了不拿跨项比值逼已经不薄的章灌水（2026-12-30 真机：40 分章 5,864 字/147 字
+    每分被点名后扩到 1.1 万字；它还有 20 多个支撑方案章在别的节点下）。评标按要点给分，薄了
+    就是按缺项扣。两个可比项时「中位数」就是另一项；节文件还没建的评分项不参与（漏写另有检查）。"""
     nodes = _outline_nodes(work)
     per: dict[str, tuple[float, int]] = {}
     for cid, e in _new_form_scores(registry):
@@ -1505,7 +1515,7 @@ def score_landing_hints(work: Path, registry: dict, texts: dict) -> list[str]:
         others = sorted(v for k, (v, _c) in per.items() if k != cid)
         mid = len(others) // 2
         med = others[mid] if len(others) % 2 else (others[mid - 1] + others[mid]) / 2
-        if pp < med / 2:
+        if pp < med / 2 and pp < 100:
             e = registry[cid]
             # 提示行会被模型转述进收尾汇报（D08 真跑转述过「SCORE-03，15 分」）——不带内部编号
             out.append(f"评分项「{e['text']}」（{e.get('score') or '—'} 分）篇幅偏薄：合计 {chars} 字"
@@ -2500,18 +2510,31 @@ def main() -> None:
         if prog:
             print()
             print(prog)
-    if not issues:
-        print(f"[校验通过] 红线与承诺校验无问题；文档检查查出 {len(findings)} 处，见上表"
-              "（不阻断流程，随收尾汇报交给用户处置）" if findings else "[校验通过] 全部合规")
+    # 递交前自检红灯（缺料/未拍板）单独拆出：退出码 0、逐条列出、指引照常——
+    # 这些是「等用户给材料/拍板」，不是「模型写错了要修」；shell && 链与看退出码的宿主
+    # 不再被卡死，收尾汇报照常置顶逐条点名（2026-12-30 豆包真机复盘）
+    pf_reds = [i for i in issues if i.startswith("〔递交前自检·红灯〕")]
+    blockers = [i for i in issues if not i.startswith("〔递交前自检·红灯〕")]
+    if not blockers:
+        if pf_reds:
+            print(f"[校验通过·待补材料] 递交前自检红灯 {len(pf_reds)} 处"
+                  f"（缺材料/未拍板——收尾汇报置顶逐条点名，用户补齐前不递交）：")
+            for i in pf_reds:
+                print(f"- {i}")
+        else:
+            print(f"[校验通过] 红线与承诺校验无问题；文档检查查出 {len(findings)} 处，见上表"
+                  "（不阻断流程，随收尾汇报交给用户处置）" if findings else "[校验通过] 全部合规")
         if is_global:
-            print(_G6_DIRECTIVE)
+            print(_PREFLIGHT_DIRECTIVE.format(k=len(pf_reds)) if pf_reds else _G6_DIRECTIVE)
         sys.exit(0)
-    print(f"[校验未通过] 共 {len(issues)} 处问题"
-          + (f"（其中递交前自检红灯 {n_red} 处）" if n_red else "") + "：")
-    for i in issues:
+    print(f"[校验未通过] 共 {len(blockers)} 处问题"
+          + (f"（另有递交前自检红灯 {n_red} 处待补材料）" if n_red else "") + "：")
+    for i in blockers:
+        print(f"- {i}")
+    for i in pf_reds:
         print(f"- {i}")
     if is_global:
-        print(_FORMAT_REDLINE_DIRECTIVE if any(FORMAT_ISSUE_RE.search(i) for i in issues)
+        print(_FORMAT_REDLINE_DIRECTIVE if any(FORMAT_ISSUE_RE.search(i) for i in blockers)
               else _PREFLIGHT_DIRECTIVE.format(k=n_red) if n_red
               else _G6_DIRECTIVE)
     sys.exit(1)

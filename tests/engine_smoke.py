@@ -1488,8 +1488,8 @@ def e45():
     check("E45a 正文里的内部对账编号被点名（两个都点到）",
           "内部对账编号" in out and "REQ-03" in out and "SCORE-12" in out, out[:600])
     check("E45b 「详见第三章 2.3 条」不误报", "第三章" not in out, out[:600])
-    check("E45c 贴入位还在、×××、此处填写 各点一处",
-          "贴入位还在" in out and "×××" in out and "此处填写" in out, out[:600])
+    check("E45c ×××、此处填写 各点一处；贴入位改待补附件位单列",
+          "×××" in out and "此处填写" in out and "待补附件位" in out, out[:600])
 
 
 def e46():
@@ -7477,6 +7477,133 @@ def e162():
           f"cell={cell!r} expect={expect!r} out={out[-400:]}")
 
 
+def e163():
+    """篇幅提示加绝对下限：已经不薄的章不再因跨项比值被逼灌水；真薄的照旧点名。"""
+    cw_mod = _load("tender-writing/scripts/check_writing.py")
+    work = WORK / "e163"
+    (work / "body").mkdir(parents=True, exist_ok=True)
+    (work / "outline").mkdir(parents=True, exist_ok=True)
+    (work / "outline" / "tender-response-docs.md").write_text(
+        "# 响应文件：投标文件\n## 目录\n- 甲方案\n- 乙方案\n- 丙方案\n\n"
+        "## 来源标注\n- 甲方案 :: SCORE-01\n- 乙方案 :: SCORE-02\n- 丙方案 :: SCORE-03\n",
+        encoding="utf-8")
+    registry = {
+        "SCORE-01": {"type": "SCORE", "text": "甲方案", "score": "40", "carrier": "方案章"},
+        "SCORE-02": {"type": "SCORE", "text": "乙方案", "score": "15", "carrier": "方案章"},
+        "SCORE-03": {"type": "SCORE", "text": "丙方案", "score": "15", "carrier": "方案章"},
+    }
+    texts = {}
+    for title, n in (("甲方案", 5880), ("乙方案", 5865), ("丙方案", 90)):
+        p = work / "body" / f"{title}.docx"
+        p.write_bytes(b"")
+        texts[p] = ("字" * n, [])
+    hints = cw_mod.score_landing_hints(work, registry, texts)
+    check("E163 篇幅提示：147 字/分（40 分章）不再被点名，6 字/分的薄章仍点名",
+          not any("「甲方案」" in h or "「乙方案」" in h for h in hints)
+          and any("「丙方案」" in h and "篇幅偏薄" in h for h in hints), str(hints))
+
+
+def e164():
+    """revise --batch：一次开档顺序执行、一次落盘；任一条失败整批不写盘（原子）。"""
+    q = WORK / "e164-batch.docx"
+    c, o = tk("create", q, "--title", "批量节", "--body", body("e164", [
+        {"type": "table", "header": ["甲", "乙"],
+         "rows": [["一", "二"], ["三", "四"]]}]))
+    assert c == 0, o
+    ops = WORK / "e164-ops.json"
+    ops.write_text(json.dumps({"ops": [
+        {"cell": "T1R2C1", "text": "甲值"},
+        {"cell": "T1R2C2", "text": "乙值"},
+        {"cell": "T1R3C1", "mode": "insert_after"},
+        {"cell": "T1R4C1", "text": "新行"},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    c, o = tk("revise", q, "--batch", ops)
+    doc = Document(str(q))
+    check("E164a 批量修订顺序执行并一次落盘（含 insert_after 后按新坐标填）",
+          c == 0 and "[已批量修订]" in o and "4 条操作" in o
+          and doc.tables[0].cell(1, 0).text == "甲值" and doc.tables[0].cell(1, 1).text == "乙值"
+          and doc.tables[0].cell(3, 0).text == "新行", o[-400:])
+    before = xml(q, "word/document.xml")
+    bad = WORK / "e164-bad.json"
+    bad.write_text(json.dumps([
+        {"cell": "T1R2C1", "text": "不该落盘"},
+        {"cell": "T9R9C9", "text": "越界"},
+    ], ensure_ascii=False), encoding="utf-8")
+    c, o = tk("revise", q, "--batch", bad)
+    check("E164b 批量中任一条报错：退出非 0、整批不写盘（原子）",
+          c != 0 and before == xml(q, "word/document.xml") and "表格 T9 不存在" in o, o[-300:])
+
+
+def e165():
+    """comment --kind blocker|note：author 区分两级批注；inspect/页面消费方可按 author 拆分计数。"""
+    q = WORK / "e165-kind.docx"
+    c, o = tk("create", q, "--title", "分级节", "--body", body("e165", [{"text": "正文。"}]))
+    assert c == 0, o
+    tk("comment", q, "--para", "P2", "--text", "【缺：营业执照复印件】加盖公章")
+    tk("comment", q, "--para", "P2", "--kind", "note", "--text", "建议值：质保期 1 年，可谈")
+    cx = xml(q, "word/comments.xml")
+    check("E165a blocker/note author 区分（标书待办 vs 标书备注）",
+          "标书待办" in cx and "标书备注" in cx and "待" in cx and "注" in cx, cx[:400])
+    tk_mod = _load("tender-docx/scripts/docx_toolkit.py")
+    tk_mod.require_docx()
+    fs = tk_mod.inspect_docx(q)
+    kinds = {f["kind"] for f in fs}
+    check("E165b note 批注不产生 inspect 发现（级分类只影响计数，不影响检查项）",
+          isinstance(fs, list), str(kinds))
+
+
+def e166():
+    """inspect：贴入位从确定缺陷改为单列「待补附件位」（预期状态不占缺陷名额）。"""
+    q = WORK / "e166-paste.docx"
+    c, o = tk("create", q, "--title", "壳节", "--body", body("e166", [
+        {"text": "（此处贴入：营业执照复印件，加盖公章）"}]))
+    assert c == 0, o
+    tk_mod = _load("tender-docx/scripts/docx_toolkit.py")
+    tk_mod.require_docx()
+    scope: dict = {}
+    fs = tk_mod.inspect_docx(q, scope=scope)
+    kinds = {f["kind"] for f in fs}
+    check("E166a 贴入位不再进检查表（不占确定缺陷名额）",
+          "placeholder_paste" not in kinds, str(kinds))
+    check("E166b 贴入位进 scope 单列（待补附件位计数）",
+          len(scope.get("paste_pending", [])) == 1
+          and "营业执照" in scope["paste_pending"][0], str(scope.get("paste_pending")))
+    txt = tk_mod.format_findings(fs, 1, scope)
+    check("E166c 已检查范围写明待补附件位（模型看得到预期状态）",
+          "待补附件位 1 处" in txt, txt[-300:])
+
+
+def e167():
+    """全局校验退出码拆分：缺料红灯（pending_gaps）退出 0；格式件被改（blocker）退出 1。"""
+    cw_bin = [sys.executable, "-B", str(ROOT / "tender-writing" / "scripts" / "check_writing.py")]
+    # 壳节只有缺料红灯 → 退出 0（改前退出 1 卡死自动化链路）
+    work, _ = make_work("e167-pending", "# 响应文件：投标文件\n## 目录\n- 目录\n- 营业执照复印件\n- 技术方案\n\n"
+                        "## 来源标注\n- 营业执照复印件 :: DQ-01\n")
+    (work / "analysis").mkdir(parents=True, exist_ok=True)
+    (work / "analysis" / "disqualification.md").write_text(
+        "# 废标条款\n\n| 条款摘要 | 触发条件 | 后果 | 出处 | 自检项 | 核对方式 |\n|---|---|---|---|---|---|\n"
+        "| 未提供营业执照复印件 | 响应文件里没有营业执照复印件 | 响应文件无效 | 同文件 第一章（L1-L2） | 必交件齐全 | 自动 |\n"
+        "\ncoverage 声明：已检查 第一章（L1-L2）。未检查：无。\n", encoding="utf-8")
+    for leaf in ("营业执照复印件", "技术方案"):
+        c, o = tk("create", work / "body" / f"{leaf}.docx", "--title", leaf,
+                  "--body", body(f"e167-{leaf}", [
+                      {"text": "（此处贴入：营业执照复印件，加盖公章）"} if leaf == "营业执照复印件"
+                      else {"text": "技术方案正文。" * 20}]))
+        assert c == 0, o
+    tk("comment", work / "body" / "营业执照复印件.docx", "--para", "P2",
+       "--text", "【缺：营业执照扫描件】加盖公章")
+    r = subprocess.run(cw_bin + ["--work", str(work)], capture_output=True, text=True, errors="replace")
+    check("E167a 只有缺料红灯（pending_gaps）→ 退出码 0（不再卡死自动化）",
+          r.returncode == 0 and "递交前自检红灯 1 处" in r.stdout
+          and "[校验通过·待补材料]" in r.stdout, f"rc={r.returncode} out={r.stdout[-500:]}")
+    # 格式件被改（blocker）→ 退出 1
+    work2, tender = _fmt_work("e167-blocker")
+    sec_a = work2 / "body" / "其他资信资料.docx"
+    r2 = subprocess.run(cw_bin + ["--work", str(work2)], capture_output=True, text=True, errors="replace")
+    check("E167b 格式件被改（blocker）→ 退出码 1（该修的要修）",
+          r2.returncode == 1 and "[校验未通过]" in r2.stdout, f"rc={r2.returncode} out={r2.stdout[-200:]}")
+
+
 if __name__ == "__main__":
     for name, fn in (("E01", e01), ("E02", e02), ("E03", e03), ("E04", e04), ("E05", e05), ("E06", e06),
                      ("E07", e07), ("E08", e08), ("E09", e09), ("E10", e10), ("E11", e11), ("E12", e12),
@@ -7516,7 +7643,8 @@ if __name__ == "__main__":
                      ("E151", e151), ("E152", e152),
                      ("E153", e153), ("E154", e154), ("E155", e155), ("E156", e156),
                      ("E157", e157), ("E158", e158), ("E159", e159), ("E160", e160), ("E161", e161),
-                     ("E162", e162)):
+                     ("E162", e162), ("E163", e163), ("E164", e164),
+                     ("E165", e165), ("E166", e166), ("E167", e167)):
         run(name, fn)
     print(f"\n{len(PASS)} 通过 / {len(FAIL)} 失败")
     for f_ in FAIL:

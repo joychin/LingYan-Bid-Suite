@@ -363,7 +363,9 @@ def collect_payload(work: Path) -> dict:
                    "consequence": e.get("consequence", "")}
                   for cid, e in sorted(registry.items())
                   if e.get("type") == "DQ" and e.get("selfcheck") == "必交件齐全"
-                  and e.get("mode") == "自动"]
+                  and e.get("mode") == "自动"
+                  and not re.search(r"复制|照抄|套用|抄袭",
+                                    f"{e.get('text', '')} {e.get('trigger', '')}")]
     # 总览待办卡计数（2026-12-29 真机：交付后总览显示「当前没有待确认事项」，红灯与批注
     # 只在进度页——用户只看总览会误以为无事待办）：递交前自检红灯数 + 未销号批注数
     chk = None
@@ -519,6 +521,7 @@ def _comments_scan(work: Path) -> list[dict]:
                      # 只 import 不调用的话 qn 停在 None，有批注的节在 scan 里 TypeError、被下面
                      # 的 except 整文件静默跳过，批注台账永远 0 条（2026-12-05 真机坐实，C23f）
     for path in cands:
+        _note_ids: set = set()
         try:
             doc = docx.Document(str(path))
             cmap = {}
@@ -529,6 +532,8 @@ def _comments_scan(work: Path) -> list[dict]:
                     for c in root.findall(qn("w:comment")):
                         cid = c.get(qn("w:id"))
                         cmap[cid] = "".join(t.text or "" for t in c.iter(qn("w:t")))
+                        if c.get(qn("w:author")) == "标书备注":
+                            _note_ids.add(cid)
             if not cmap:
                 continue
             anchors = {}
@@ -539,7 +544,8 @@ def _comments_scan(work: Path) -> list[dict]:
                         text = para_text_full(para._p).strip()
                         anchors[cid] = (text[:40] + "…") if len(text) > 40 else text
             for cid, ctext in cmap.items():
-                out.append({"file": path.stem, "text": ctext, "anchor": anchors.get(cid, "")})
+                out.append({"file": path.stem, "text": ctext, "anchor": anchors.get(cid, ""),
+                            "kind": "note" if cid in _note_ids else "blocker"})
         except Exception:
             continue
     return out

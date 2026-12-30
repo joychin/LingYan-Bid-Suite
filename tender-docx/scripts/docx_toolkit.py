@@ -1326,16 +1326,17 @@ def _load_comments(part) -> dict:
         return parse_xml(f'<w:comments xmlns:w="{W_NS}"/>')
 
 
-def add_comment(doc: Document, para, text: str) -> int:
+def add_comment(doc: Document, para, text: str, kind: str = "blocker") -> int:
     part = _comments_part(doc)
     root = _comments_root(part)
     cid = random.randint(100000, 999999)
     while any(c.get(qn("w:id")) == str(cid) for c in root.findall(qn("w:comment"))):
         cid = random.randint(100000, 999999)
+    author, initials = ("标书待办", "待") if kind == "blocker" else ("标书备注", "注")
     c = OxmlElement("w:comment")
     c.set(qn("w:id"), str(cid))
-    c.set(qn("w:author"), "标书待办")
-    c.set(qn("w:initials"), "待")
+    c.set(qn("w:author"), author)
+    c.set(qn("w:initials"), initials)
     c.set(qn("w:date"), "2026-01-01T00:00:00Z")
     cp = OxmlElement("w:p")
     cr = OxmlElement("w:r")
@@ -2066,12 +2067,46 @@ def _rewrite_cell_text(cell, text: str) -> None:
 
 
 def cmd_revise(args) -> None:
+    """单条或批量修订。批量：--batch 指一个 ops JSON（数组或 {"ops":[...]}），一次开档、
+    顺序执行、最后一次落盘；任一条报错即退出，磁盘上原文件不动（原子）。"""
+    batch = getattr(args, "batch", None)
+    if batch:
+        bp = Path(batch)
+        if not bp.is_file():
+            die(f"批量修订文件不存在：{bp}")
+        try:
+            data = json.loads(bp.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            die(f"批量修订 JSON 读不出（{exc}）")
+        ops = data.get("ops") if isinstance(data, dict) else data
+        if not isinstance(ops, list) or not ops:
+            die("批量修订 JSON 应为操作数组，或 {\"ops\": [...]}，且至少一条")
+        doc = Document(args.path)
+        for i, op in enumerate(ops, 1):
+            if not isinstance(op, dict):
+                die(f"批量修订第 {i} 条不是对象")
+            o = argparse.Namespace(path=args.path, cell=op.get("cell"), para=op.get("para"),
+                                   mode=op.get("mode", "replace"), find=op.get("find"),
+                                   text=op.get("text", ""), style=op.get("style"))
+            if o.mode not in ("replace", "insert_after", "delete", "delete_row", "unmerge"):
+                die(f"批量修订第 {i} 条 mode「{o.mode}」不在枚举内")
+            try:
+                _apply_revise(doc, o, save=False)
+            except SystemExit as exc:
+                raise SystemExit(exc.code if exc.code not in (None, 0) else 2)
+        _save_doc(doc, args.path)
+        print(f"[已批量修订] {args.path}（{len(ops)} 条操作，一次落盘）")
+        return
+    doc = Document(args.path)
+    _apply_revise(doc, args, save=True)
+
+
+def _apply_revise(doc: Document, args, save: bool = True) -> None:
     if not args.cell and not args.para:
         die("需要 --para P# 或 --cell T#R#C#（read 视图核对坐标）")
     if args.mode in ("delete_row", "unmerge") and not args.cell:
         die("--mode delete_row / unmerge 需要 --cell T#R#C#（delete_row 删该格所在整行，"
             "unmerge 解该表竖向合并；删段落用 --para P# --mode delete）")
-    doc = Document(args.path)
     if args.cell:
         m = re.match(r"T(\d+)R(\d+)C(\d+)$", args.cell, re.I)
         if not m:
@@ -2093,7 +2128,8 @@ def cmd_revise(args) -> None:
                     n_vm += 1
             if not n_vm:
                 die(f"T{t} 没有竖向合并格——不用拆（跨列合并/行结构别的改动请走 --allow-format-change 或重建）")
-            _save_doc(doc, args.path)
+            if save:
+                _save_doc(doc, args.path)
             print(f"[已拆合并] {args.path}（T{t} 解除 {n_vm} 个竖向合并格；行列与文字不动）")
             print("  ⚠️ 仅参考格式（原件写明「仅供参考/自拟」）可用；刚性格式件拆了会被保真核对拦下")
             return
@@ -2103,7 +2139,8 @@ def cmd_revise(args) -> None:
             tr = tbl.rows[r - 1]._tr
             tr.getparent().remove(tr)
             _normalize_vmerge_table(tbl)
-            _save_doc(doc, args.path)
+            if save:
+                _save_doc(doc, args.path)
             print(f"[已删行] {args.path}（T{t}R{r} 已删，合并关系已归整）")
             print("  ⚠️ 行号已变化：后续 revise/comment 前先重新 read 取坐标")
             return
@@ -2128,7 +2165,8 @@ def cmd_revise(args) -> None:
                 for extra in ps[1:]:
                     tc_el.remove(extra)
             tr.addnext(new_tr)
-            _save_doc(doc, args.path)
+            if save:
+                _save_doc(doc, args.path)
             print(f"[已插行] {args.path}（T{t}R{r} 之后新增空行，网格随原行克隆）")
             print("  ⚠️ 行号已变化：后续 revise/comment 前先重新 read 取坐标")
             return
@@ -2159,7 +2197,8 @@ def cmd_revise(args) -> None:
                 f"请用 read 视图核对该表合并结构后改写起始格")
         cell = tbl.cell(r - 1, c - 1)
         _rewrite_cell_text(cell, args.text or "")
-        _save_doc(doc, args.path)
+        if save:
+            _save_doc(doc, args.path)
         print(f"[已修订] {args.path}（{args.cell} ← {args.text[:30]}）")
         return
     para = _find_para(doc, args.para)
@@ -2174,7 +2213,8 @@ def cmd_revise(args) -> None:
                 f"确实要换标题直接 revise 改文字")
         para._p.getparent().remove(para._p)
         n_orphan = _purge_orphan_bodies(doc)
-        _save_doc(doc, args.path)
+        if save:
+            _save_doc(doc, args.path)
         print(f"[已修订] {args.path}（P{args.para} 已删除）")
         if n_orphan:
             print(f"  （随段删除的批注体 {n_orphan} 条已一并清掉，不留孤儿体）")
@@ -2199,7 +2239,8 @@ def cmd_revise(args) -> None:
         run = np.add_run(args.text or "　")
         style_run(run, "黑体" if args.style else "宋体",
                   {"cover-title": 26, "cover-sub": 15}.get(args.style))
-        _save_doc(doc, args.path)
+        if save:
+            _save_doc(doc, args.path)
         print(f"[已修订] {args.path}（P{args.para} 后插入）")
         print("  ⚠️ 段号已变化：后续 revise/image/comment 前先重新 read 取段号")
         return
@@ -2213,7 +2254,8 @@ def cmd_revise(args) -> None:
         # 本 run 的 rPr 也不动（旧版整段重写成宋体 12pt，标题被顶成正文样式）
         for r in hit_runs:
             r.text = r.text.replace(args.find, new_s)
-        _save_doc(doc, args.path)
+        if save:
+            _save_doc(doc, args.path)
         print(f"[已修订] {args.path}（P{args.para}：{args.find[:20]} → {new_s[:20]}）")
         return
     full = para_text_full(para._p)
@@ -2246,7 +2288,8 @@ def cmd_revise(args) -> None:
         ref.set(qn("w:id"), cid)
         ref_run.append(ref)
         para._p.append(ref_run)
-    _save_doc(doc, args.path)
+    if save:
+        _save_doc(doc, args.path)
     print(f"[已修订] {args.path}（P{args.para}：{args.find[:20]} → {(args.text or '')[:20]}）")
 
 
@@ -2273,7 +2316,7 @@ def cmd_comment(args) -> None:
             die("--para P# 与 --cell T#R#C# 二选一必填")
         para = _find_para(doc, args.para)
         loc = f"P{args.para}"
-    cid = add_comment(doc, para, args.text)
+    cid = add_comment(doc, para, args.text, getattr(args, "kind", "blocker"))
     _save_doc(doc, args.path)
     head = args.text[:50]
     tail = "……（回显截断，批注全文已落盘）" if len(args.text) > len(head) else ""
@@ -7876,7 +7919,7 @@ def inspect_docx(path, final=False, core_placeholders=True, props=True, label=No
             add("placeholder_core", "确定", where, "正文里有占位文字", f"「{m.group(0)}」会随交付稿出去——改成正式内容，或用 Word 批注记待办", anchor)
         m = _PASTE_RE.search(text)
         if m:
-            add("placeholder_paste", "确定", where, "贴入位还在", f"「{text[:30]}」——附件没贴，或贴了之后这句占位没删", anchor)
+            scope.setdefault("paste_pending", []).append(f"{where}「{text[:24]}」")
         m = _PLACEHOLDER_RE.search(text)
         if m:
             add("placeholder_other", "确定", where, "正文里有没替换的占位写法", f"「{m.group(0)}」是模板里留的占位，要换成实际内容", anchor)
@@ -8800,6 +8843,8 @@ def _scope_text(scope: dict) -> str:
     parts.append(f"图片 {scope.get('images', 0)} 张（拉伸、超宽、损坏、分辨率）")
     parts.append("文字（内部对账编号、占位写法、域报错、行距、修订痕迹、标题挂列表编号、字体混用）")
     parts.append("版面（目录页码制表位越界、表格内行距、长表跨页保护、非预期横向页）")
+    if scope.get("paste_pending"):
+        parts.append(f"待补附件位 {len(scope['paste_pending'])} 处（预期状态——附件到位后贴入并删引导行，不计入缺陷）")
     if scope.get("font_skipped"):
         parts.append(f"字体混用（格式件节 {scope['font_skipped']} 个未查——招标原件自带的字体）")
     parts.append("文档属性")
@@ -12293,6 +12338,8 @@ def main() -> None:
     sp.add_argument("--para", type=_para_no, help="段落号 P#（也接受 3）")
     sp.add_argument("--cell", help="表格格 T1R2C3；配 insert_after 插空行（克隆网格）、delete_row 删整行、"
                                    "unmerge 解整表竖向合并（参考格式用）；竖向合并延续位写入会被拦下，改写承载格")
+    sp.add_argument("--batch", help="批量修订：ops JSON（操作数组或 {\"ops\":[...]}），一次开档顺序执行、"
+                                     "最后落盘一次；任一条失败整批不写盘")
     sp.add_argument("--mode", choices=["replace", "insert_after", "delete", "delete_row", "unmerge"], default="replace")
     sp.add_argument("--find", help="replace：要替换的旧文本")
     sp.add_argument("--text", default="")
@@ -12304,6 +12351,8 @@ def main() -> None:
     sp.add_argument("--para", type=_para_no, default=None, help="段落号 P#（也接受 3）")
     sp.add_argument("--cell", help="表格格 T1R2C3（批注落该格首段）")
     sp.add_argument("--text", required=True)
+    sp.add_argument("--kind", choices=["blocker", "note"], default="blocker",
+                    help="批注级别：blocker=待办/缺料（缺省，计入待销号）；note=说明/建议值（单列不计入待销号）")
     sp.set_defaults(func=cmd_comment)
 
     sp = sub.add_parser("comment-list", help="列出批注（id + 定位 + 全文，销号回删前核对）")
