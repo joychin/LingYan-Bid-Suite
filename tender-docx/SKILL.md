@@ -13,7 +13,7 @@ examples_en:
   - "Assemble all sections into the final volume with TOC page numbers"
   - "Export a PDF preview of the final Word document"
   - "Check pending comments before delivery"
-version: 2.9.0
+version: 2.9.1
 author: 灵燕智能
 ---
 
@@ -44,14 +44,15 @@ python3 tender-docx/scripts/docx_toolkit.py inspect --work work     # 整本检�
 `--numbering`、`--toc-depth` 缺省跟登记的公司版式（没登记用 chapter 与 3 级）——
 招标文件对编号、目录层级有要求时才明给，方案说明见 `--help`；`--flat-outline` 把节内
 小标题摘出导航窗格（导航降噪用，
-默认关——开了 F9 刷目录会丢二级以下条目）。`--map` 导出「标题→页码」JSON 供
-评分索引表等机械回填。**页码口径**（常规做法，招标文件另有要求时按招标的来）：封面/前置/目录不编页码，正文分节
+默认关——开了 F9 刷目录会丢二级以下条目）。`--map` 导出纯标题+层级+起止页的
+pagemap（文档顺序）；有索引表加 `--backfill-index <节名>` 自动回填→重出整本→复测
+至稳定（需先跑过一次新版 assemble）。**页码口径**（常规做法，招标文件另有要求时按招标的来）：封面/前置/目录不编页码，正文分节
 自第 1 页起编。**整本是派生产物**：编号与目录页由合册机械生成、待办批注原样
 迁移；改内容回节文件层改再合册（直接手改整本会被覆盖）；返回的警告逐条点名。
 
-**合册前先核对招标格式件**：节内表格与原件格式表对不上（列数变了、原件标签丢了、
-整张表没了）即拒绝合册——擅自改格式件是废标级红线（入口红线 8）；用户在对话里
-明确同意改结构的节，加 `--allow-format-change "<节名>"`（多个用逗号分隔）放行。
+**合册前先核对招标格式件**：列数/标签/整表/列宽比例/合并格与原件对不上即拒绝合册
+（入口红线 8；用户明确同意改结构的节加 `--allow-format-change` 放行）；超版心自动
+等比缩宽、参考格式节（原件写明仅供参考/自拟）可拆合并/删空行。
 
 `toc-pages` 是**实测→回填→复测**（默认至多 5 轮，`--max-rounds` 调）：
 回填会改目录占行、正文跟着再漂，两轮实测一致才算完成；没收敛就整体回滚、不

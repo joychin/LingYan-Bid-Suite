@@ -984,7 +984,12 @@ def _subtree(node: dict) -> list[dict]:
 
 
 def _foreign_ancestor(node: dict, cid: str) -> dict | None:
-    """往上找挂了别的评分项编号的祖先——要点节被挪到别的评分项章下时返回那一章。"""
+    """往上找挂了别的**评分项**编号的祖先——要点节被挪到别的评分项章下时返回那一章。
+    只对 SCORE-xx 生效：DQ/MAND/REQ 的落点允许挂在评分章下面（防照抄这类条款天然
+    落在方案章里）；对它们套评分项规则会把真实存在的节文件滤成「没有节文件」，
+    报出「必交件在目录里有节点但没有节文件」的假红灯。"""
+    if not str(cid).startswith("SCORE-"):
+        return None
     p = node["parent"]
     while p is not None:
         if any(s != cid and s.startswith("SCORE-") for s in p["src"]):
@@ -1441,6 +1446,10 @@ def deviation_gaps(gdocs: dict, work: Path) -> list[str]:
         warnings.append(f"偏离表仅 {n_rows} 行，REQ 登记表 {len(req_ids)} 条——差 "
                 f"{len(req_ids) - n_rows} 条未逐条响应（对照 requirements-*.md 核商务与"
                 f"格式条款是否漏进偏离表）")
+    if n_rows >= 60:
+        warnings.append(f"偏离表铺到 {n_rows} 行——把全部采购需求逐条展开会让整本篇幅失控"
+                        f"（真机 223 行占 90 页）；偏离表只列主要/关键条款、其余写「完全响应」，"
+                        f"招标明确要求逐条列全时才逐条展开")
     return warnings
 
 
@@ -1614,7 +1623,8 @@ def scoring_index_gaps(work: Path, gdocs: dict, registry: dict, nodes: list[dict
         if empty:
             out.append(f"{p.stem} {len(empty)} 个评分项的页码为空："
                        + "、".join(f"{registry[cid]['text']}（{coord}）" for cid, coord in empty)
-                       + "——整本生成后按目录实测页码回填（toc-pages --map 出标题→页码）")
+                       + "——整本生成后跑 toc-pages --backfill-index <索引表节名>"
+                       "（自动回填页码、重出整本并复测）")
         if other_blank:
             more = "…" if len(other_blank) > 8 else ""
             out.append(f"{p.stem} 另有 {len(other_blank)} 行页码为空（{'、'.join(other_blank[:8])}{more}）"

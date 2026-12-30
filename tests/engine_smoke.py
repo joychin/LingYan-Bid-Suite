@@ -7054,6 +7054,429 @@ def e152():
           and "改到合计 2" in out, out[-400:])
 
 
+# ---------------------------------------------------------------- 第 26 批 静默损坏与格式件版面（2026-12-30 豆包工作真机复盘）
+
+def _fake_parse(src: Path, rows: list[list[int]]) -> Path:
+    """给 copy-from 造最小解析目录：只要 elements.json（ordinal, 起始行, 结束行）。"""
+    pdir = WORK / f"parse-{src.stem}"
+    pdir.mkdir(parents=True, exist_ok=True)
+    (pdir / (src.stem + ".elements.json")).write_text(json.dumps(rows), encoding="utf-8")
+    return pdir
+
+
+def _source_with_landscape_break(path: Path, wide_table: bool = False) -> None:
+    """源文档：中间一个段落带横向分节符；可选一张 18 厘米宽的三列表。"""
+    from copy import deepcopy
+
+    d = Document()
+    d.add_paragraph("前段文字。")
+    sect = deepcopy(d.sections[0]._sectPr)
+    sz = sect.find(qn("w:pgSz"))
+    sz.set(qn("w:w"), "16838")
+    sz.set(qn("w:h"), "11906")
+    sz.set(qn("w:orient"), "landscape")
+    p = d.add_paragraph("分节符所在段。")
+    p._p.get_or_add_pPr().append(sect)
+    d.add_paragraph("后段文字。")
+    if wide_table:
+        t = d.add_table(rows=2, cols=3)
+        for ci, txt in enumerate(("甲列", "乙列", "丙列")):
+            t.cell(0, ci).text = txt
+        for ci, txt in enumerate(("值一", "值二", "值三")):
+            t.cell(1, ci).text = txt
+        tbl = t._tbl
+        for gc in tbl.find(qn("w:tblGrid")).findall(qn("w:gridCol")):
+            gc.set(qn("w:w"), "6000")
+        pr = tbl.find(qn("w:tblPr"))
+        tw = pr.find(qn("w:tblW"))
+        if tw is None:
+            tw = OxmlElement("w:tblW")
+            pr.insert(0, tw)
+        tw.set(qn("w:w"), "18000")
+        tw.set(qn("w:type"), "dxa")
+        for tr in tbl.findall(qn("w:tr")):
+            for tc in tr.findall(qn("w:tc")):
+                tcpr = tc.find(qn("w:tcPr"))
+                tcw = tcpr.find(qn("w:tcW")) if tcpr is not None else None
+                if tcw is not None:
+                    tcw.set(qn("w:w"), "6000")
+    d.save(str(path))
+
+
+def e153():
+    """合册编号只加前缀、不重建段落：标题上的批注锚点不能丢（旧实现删光 w:r）。"""
+    work, _ = make_work("e153-head-comment", "# 响应文件：投标文件\n## 目录\n- 目录\n- 甲节\n")
+    sec = work / "body" / "甲节.docx"
+    code, out = tk("create", sec, "--title", "甲节", "--body", body("e153", [
+        {"type": "p", "style": "h2", "text": "子标题"},
+        {"type": "p", "text": "正文内容：本节说明实施安排。"}]))
+    assert code == 0, out
+    code, out = tk("comment", sec, "--para", "P2", "--text", "标题上的批注：待确认")
+    assert code == 0, out
+    code, out = tk("assemble", "--work", work)
+    check("E153a 合册成功（编号不再把标题批注锚点洗掉）", code == 0 and books(work), out[-500:])
+    book = books(work)[0]
+    dx, cx = xml(book, "word/document.xml"), xml(book, "word/comments.xml")
+    refs = set(re.findall(r'<w:commentReference w:id="(\d+)"', dx))
+    bodies = set(re.findall(r'<w:comment [^>]*w:id="(\d+)"', cx))
+    h2 = next((p for p in Document(str(book)).paragraphs if "子标题" in p.text), None)
+    check("E153b 标题带编号且批注锚点/批注体一一对应",
+          refs == bodies and len(refs) == 1 and h2 is not None and h2.text.startswith("1.1")
+          and "标题上的批注" in cx, f"refs={refs} bodies={bodies} h2={getattr(h2, 'text', '')!r}")
+
+
+def e154():
+    """竖向合并延续位：revise 必须硬拦（旧版经 tbl.cell() 解析回锚点后静默改锚点、退出码 0）；
+    删行要有正经命令，删完合并关系归整。"""
+    q = WORK / "e154-merge.docx"
+    code, out = tk("create", q, "--title", "合并节", "--body", MERGED)
+    assert code == 0, out
+    before = xml(q, "word/document.xml")
+    code, out = tk("revise", q, "--cell", "T1R4C1", "--text", "误写")
+    after = xml(q, "word/document.xml")
+    check("E154a 竖向合并延续位写入被硬拦、锚点格一个字节不动",
+          code != 0 and "竖向合并" in out and "T1R3C1" in out and before == after, out[-400:])
+    code, out = tk("revise", q, "--cell", "T1R3C1", "--text", "新值")
+    check("E154b 承载格可正常写", code == 0 and "新值" in Document(str(q)).tables[0].cell(2, 0).text, out[-300:])
+    code, out = tk("revise", q, "--cell", "T1R3C1", "--mode", "delete")
+    check("E154c --cell 配 --mode delete 给删行命令（不静默清格）",
+          code != 0 and "delete_row" in out and "新值" in Document(str(q)).tables[0].cell(2, 0).text, out[-300:])
+    code, out = tk("revise", q, "--cell", "T1R4C1", "--mode", "delete_row")
+    doc = Document(str(q))
+    check("E154d 删延续行：行数减一、vMerge 归整、承载格内容保留",
+          code == 0 and len(doc.tables[0].rows) == 3
+          and "新值" in doc.tables[0].cell(2, 0).text
+          and "w:vMerge" not in xml(q, "word/document.xml"), out[-300:])
+    q2 = WORK / "e154-merge2.docx"
+    code, out = tk("create", q2, "--title", "合并节", "--body", MERGED)
+    code, out = tk("revise", q2, "--cell", "T1R3C1", "--mode", "delete_row")
+    doc2 = Document(str(q2))
+    check("E154e 删合并起始行：续行升为普通格、不留下悬挂 vMerge",
+          code == 0 and len(doc2.tables[0].rows) == 3
+          and "q" in doc2.tables[0].cell(2, 1).text and "w:vMerge" not in xml(q2, "word/document.xml"),
+          out[-300:])
+    q3 = WORK / "e154-merge3.docx"
+    code, out = tk("create", q3, "--title", "合并节", "--body", MERGED)
+    code, out = tk("revise", q3, "--cell", "T1R1C1", "--mode", "unmerge")
+    code2, out2 = tk("revise", q3, "--cell", "T1R4C1", "--text", "独立行")
+    doc3 = Document(str(q3))
+    check("E154f 参考格式可解除竖向合并（整表拆 vMerge）后逐行独立填",
+          code == 0 and code2 == 0 and "w:vMerge" not in xml(q3, "word/document.xml")
+          and "独立行" in doc3.tables[0].cell(3, 0).text
+          and "上格" in doc3.tables[0].cell(2, 0).text, out[-300:] + out2[-200:])
+
+
+def e155():
+    """copy-from 不带源分节/页面设置（源横版不传染）；超版心的表等比缩列宽并回显。"""
+    src = WORK / "e155-source.docx"
+    _source_with_landscape_break(src, wide_table=True)
+    pdir = _fake_parse(src, [[0, 1, 2], [1, 3, 4], [2, 5, 6], [3, 7, 10]])
+    target = WORK / "e155-target.docx"
+    code, out = tk("create", target, "--title", "格式件节")
+    assert code == 0, out
+    code, out = tk("copy-from", src, target, "--lines", "L1-L10", "--parse", pdir)
+    doc = Document(str(target))
+    usable = int((doc.sections[0].page_width - doc.sections[0].left_margin
+                  - doc.sections[0].right_margin) / 635)
+    grid = [int(g.get(qn("w:w"))) for g in doc.tables[0]._tbl.find(qn("w:tblGrid")).findall(qn("w:gridCol"))]
+    check("E155a 源横向分节符不随正文拷入：节文件仍是一节竖版",
+          code == 0 and len(doc.sections) == 1 and doc.sections[0].page_width < doc.sections[0].page_height
+          and "分节/页面设置未带入" in out, out[-500:])
+    check("E155b 超版心的表等比缩到版心宽（列数/标签不变），回显表格宽度",
+          code == 0 and sum(grid) <= usable and len(grid) == 3
+          and doc.tables[0].cell(0, 2).text == "丙列" and "[表格宽度]" in out,
+          f"grid={grid} usable={usable} out={out[-300:]}")
+
+
+def e156():
+    """表格行距：自建表单倍；copy-from 按源文档生效行距补显式（不受目标 Normal 1.5 波及）。"""
+    self_doc = WORK / "e156-self.docx"
+    rows = [[f"行{i}", f"内容{i}"] for i in range(1, 12)]
+    code, out = tk("create", self_doc, "--title", "表节", "--body",
+                   body("e156-self", [{"type": "table", "header": ["项", "内容"], "rows": rows}]))
+    assert code == 0, out
+    tk_mod = _load("tender-docx/scripts/docx_toolkit.py")
+    tk_mod.require_docx()
+    check("E156a 自建 12 行表不再被自己的 inspect 报「表内行距偏大」",
+          "table_line_tall" not in {f["kind"] for f in tk_mod.inspect_docx(self_doc)},
+          str({f["kind"] for f in tk_mod.inspect_docx(self_doc)}))
+
+    src = WORK / "e156-source.docx"
+    d = Document()
+    d.styles["Normal"].paragraph_format.line_spacing = 1.0
+    t = d.add_table(rows=12, cols=2)
+    for ri, row in enumerate(t.rows):
+        row.cells[0].text = f"项{ri}"
+        row.cells[1].text = f"内容{ri}"
+    d.save(str(src))
+    pdir = _fake_parse(src, [[0, 1, 20]])
+    target = WORK / "e156-copy.docx"
+    code, out = tk("create", target, "--title", "格式件节")
+    assert code == 0, out
+    code, out = tk("copy-from", src, target, "--lines", "L1-L30", "--parse", pdir)
+    kinds = {f["kind"] for f in tk_mod.inspect_docx(target)}
+    check("E156b 拷入表的段落按源文档生效行距补显式（源单倍 → 目标不灌成 1.5）",
+          code == 0 and "table_line_tall" not in kinds
+          and 'w:line="240"' in xml(target, "word/document.xml"), f"kinds={kinds} out={out[-300:]}")
+
+
+def _geo_fmt_work(base: Path, note: str = ""):
+    """最小格式件工作区：一张带竖向合并格的索引表 + 解析产物（含 tables.json）+ 登记 + 目录 + 拷原件节。"""
+    work = base
+    for d in ("outline", "analysis", "body", "review"):
+        (work / d).mkdir(parents=True, exist_ok=True)
+    (work / "review" / "评审台.html").write_text("<html></html>", encoding="utf-8")
+    (work / "review" / ".progress-opened").write_text("", encoding="utf-8")
+    tender = work / "招标文件.docx"
+    d = Document()
+    d.add_paragraph("格式二")
+    d.add_paragraph("评审索引表")
+    if note:
+        d.add_paragraph(note)
+    t = d.add_table(rows=4, cols=3)
+    for i, h in enumerate(("序号", "评分因素", "页码")):
+        t.cell(0, i).text = h
+    t.cell(1, 0).text = "1"
+    t.cell(1, 0).merge(t.cell(2, 0))
+    t.cell(1, 1).text = "评分项甲"
+    t.cell(1, 2).text = "P1"
+    t.cell(2, 1).text = "评分项乙"
+    t.cell(2, 2).text = "P2"
+    t.cell(3, 0).text = "2"
+    t.cell(3, 1).text = "评分项丙"
+    t.cell(3, 2).text = "P3"
+    d.save(str(tender))
+    r = subprocess.run([sys.executable, "-B", str(ROOT / "tender-analysis" / "scripts" / "parse_document.py"),
+                        str(tender), "-o", str(work / "parse")], capture_output=True, text=True, errors="replace")
+    assert r.returncode == 0, r.stdout + r.stderr
+    parse_dir = work / "parse" / "招标文件.docx"
+    geom = json.loads((parse_dir / "招标文件.tables.json").read_text(encoding="utf-8"))
+    lo, hi = geom[0]["start_line"], geom[0]["end_line"]
+    (work / "parse" / "sources.json").write_text(
+        json.dumps({"main": tender.name, "supplements": [], "excluded": []}), encoding="utf-8")
+    (work / "analysis" / "requirements-format.md").write_text(
+        "> 来源文件：`招标文件.docx`。下表「同文件」即指该文件。\n\n"
+        "## 三、招标方给出的章节示例 / 模板（templates）\n\n"
+        "| 序号 | 模板名称 | 归属(bidPart) | 对应必须章节 | 原文出处线索 |\n"
+        "|---|---|---|---|---|\n"
+        f"| TPL-01 | 索引表 | technical | 1 | 同文件（L{lo}-L{hi}） |\n", encoding="utf-8")
+    (work / "outline" / "tender-response-docs.md").write_text(
+        "# 响应文件：投标文件\n\n## 目录\n- 索引表\n\n## 来源标注\n- 索引表 :: TPL-01\n",
+        encoding="utf-8")
+    (work / "body" / "写作指引.md").write_text(
+        "| 节 | 模式 | 依据 | 素材 | 图示 | 缺口/备注 |\n|---|---|---|---|---|---|\n"
+        f"| 索引表 | 格式跟随 | TPL-01 | — | — | — |\n", encoding="utf-8")
+    sec = work / "body" / "索引表.docx"
+    code, out = tk("create", sec, "--title", "索引表")
+    assert code == 0, out
+    code, out = tk("copy-from", tender, sec, "--lines", f"L{lo}-L{hi}", "--parse", parse_dir)
+    assert code == 0, out
+    return work, sec, lo, hi
+
+
+def _edit_geo_table(sec: Path, mode: str) -> None:
+    """mode: 'width' 改列宽比例；'unmerge' 拆掉竖向合并格。"""
+    d = Document(str(sec))
+    tbl = d.tables[0]._tbl
+    if mode == "width":
+        for i, gc in enumerate(tbl.find(qn("w:tblGrid")).findall(qn("w:gridCol"))):
+            w = int(gc.get(qn("w:w")) or 1000)
+            if i == 0:
+                gc.set(qn("w:w"), str(w * 3))
+    else:
+        for tc in tbl.iter(qn("w:tc")):
+            pr = tc.find(qn("w:tcPr"))
+            if pr is not None:
+                for vm in pr.findall(qn("w:vMerge")):
+                    pr.remove(vm)
+                for gs in pr.findall(qn("w:gridSpan")):
+                    pr.remove(gs)
+    d.save(str(sec))
+
+
+def e157():
+    """格式件保真补列宽比例与合并格校验；招标写明「仅供参考」的节（参考格式）放行。"""
+    tk_mod = _load("tender-docx/scripts/docx_toolkit.py")
+    tk_mod.require_docx()
+    work, sec, _lo, _hi = _geo_fmt_work(WORK / "e157-rigid")
+    check("E157a 保真：原样拷贝（列宽等比/合并格在）零发现", tk_mod.format_fidelity(work) == [],
+          str(tk_mod.format_fidelity(work)))
+    _edit_geo_table(sec, "width")
+    iss = tk_mod.format_fidelity(work)
+    check("E157b 改列宽比例被点名", any("列宽比例" in x for x in iss), str(iss))
+    work2, sec2, _lo2, _hi2 = _geo_fmt_work(WORK / "e157-merge")
+    _edit_geo_table(sec2, "unmerge")
+    iss2 = tk_mod.format_fidelity(work2)
+    check("E157c 拆掉合并格被点名（竖向合并结构不再保真）",
+          any("合并结构" in x or "合并" in x for x in iss2), str(iss2))
+    work3, sec3, _lo3, _hi3 = _geo_fmt_work(
+        WORK / "e157-ref", note="（表格格式仅供参考，内容响应人根据采购文件评选细则自拟）")
+    _edit_geo_table(sec3, "unmerge")
+    _edit_geo_table(sec3, "width")
+    iss3 = tk_mod.format_fidelity(work3)
+    check("E157d 参考格式节（原件写明仅供参考/自拟）：拆合并与改宽都放行，只保表头列数",
+          iss3 == [], str(iss3))
+
+
+def e158():
+    """copy-from 默认合并同名标题（不再逼执行者手工删重复段）；节内唯一一级标题禁止删。"""
+    src = WORK / "e158-source.docx"
+    d = Document()
+    d.add_paragraph("格式六-1 法定代表人授权委托书")
+    d.add_paragraph("本授权委托书声明：兹委托代表参加本项目响应。")
+    d.save(str(src))
+    pdir = _fake_parse(src, [[0, 1, 2], [1, 3, 4]])
+    tgt = WORK / "e158-target.docx"
+    code, out = tk("create", tgt, "--title", "法定代表人授权委托书")
+    assert code == 0, out
+    code, out = tk("copy-from", src, tgt, "--lines", "L1-L4", "--parse", pdir)
+    doc = Document(str(tgt))
+    h1 = [p for p in doc.paragraphs if p.style is not None and p.style.name == "Heading 1"]
+    check("E158a 源首段与节标题同名（去「格式六-1」后一致）：未重复拷入、回显 [合并标题]",
+          code == 0 and len(h1) == 1 and "[合并标题]" in out
+          and "本授权委托书声明" in "\n".join(p.text for p in doc.paragraphs)
+          and "格式六-1 法定代表人授权委托书" not in "\n".join(p.text for p in doc.paragraphs),
+          out[-500:])
+    before = xml(tgt, "word/document.xml")
+    code, out = tk("revise", tgt, "--para", "P1", "--mode", "delete")
+    check("E158b 节内一级标题禁止删（合册会找不到章标题）",
+          code != 0 and "一级标题" in out and before == xml(tgt, "word/document.xml"), out[-300:])
+    code, out = tk("revise", tgt, "--para", "P2", "--mode", "delete")
+    check("E158c 普通段落照常可删", code == 0 and "P2 已删除" in out, out[-200:])
+
+
+def e159():
+    """inspect --work 查非预期横向页：节文件不是横向、整本却是横向 → 确定级点名。"""
+    work, _ = make_work("e159-land", "# 响应文件：投标文件\n## 目录\n- 目录\n- 甲节\n- 乙节\n")
+    c1, o1 = tk("create", work / "body" / "甲节.docx", "--title", "甲节", "--landscape",
+                "--body", body("e159-a", [{"text": "甲节正文。"}]))
+    c2, o2 = tk("create", work / "body" / "乙节.docx", "--title", "乙节",
+                "--body", body("e159-b", [{"text": "乙节正文。"}]))
+    assert c1 == 0 and c2 == 0, o1 + o2
+    code, out = tk("assemble", "--work", work)
+    assert code == 0, out
+    tk_mod = _load("tender-docx/scripts/docx_toolkit.py")
+    tk_mod.require_docx()
+    ok_fs = tk_mod.inspect_work(work)
+    check("E159a 节文件声明的横向节在整本里同样是横向：不误报", code == 0 and
+          not any(f["kind"] == "landscape_unexpected" for f in ok_fs),
+          str([f["what"] for f in ok_fs]))
+    book = books(work)[0]
+    d = Document(str(book))
+    sp = d.element.body.find(qn("w:sectPr"))
+    sz = sp.find(qn("w:pgSz"))
+    sz.set(qn("w:w"), "16838")
+    sz.set(qn("w:h"), "11906")
+    sz.set(qn("w:orient"), "landscape")
+    d.save(str(book))
+    bad_fs = tk_mod.inspect_work(work)
+    hit = [f for f in bad_fs if f["kind"] == "landscape_unexpected"]
+    check("E159b 文末节文件不是横向、整本却是横向 → 确定级「非预期横向页」",
+          bool(hit) and hit[0]["level"] == "确定" and "乙节" in hit[0]["where"],
+          str(hit[:1]))
+
+
+def e160():
+    """偏离表铺到 60 行以上：全局校验提示篇幅失控（只提示，不改内容）。"""
+    cw_mod = _load("tender-writing/scripts/check_writing.py")
+    cw_mod._load_docx()
+    w = WORK / "e160"
+    w.mkdir(parents=True, exist_ok=True)
+
+    def _dev(name, n):
+        d = Document()
+        t = d.add_table(rows=1 + n, cols=4)
+        for i, h in enumerate(("序号", "采购要求", "响应内容", "偏离")):
+            t.cell(0, i).text = h
+        for r in range(1, 1 + n):
+            t.cell(r, 0).text = str(r)
+            t.cell(r, 1).text = f"要求{r}"
+            t.cell(r, 2).text = "响应"
+            t.cell(r, 3).text = "无偏离"
+        p = w / name
+        d.save(str(p))
+        return p
+    big = _dev("偏离-大.docx", 65)
+    small = _dev("偏离-小.docx", 5)
+    ws_big = cw_mod.deviation_gaps({big: Document(str(big))}, w)
+    ws_small = cw_mod.deviation_gaps({small: Document(str(small))}, w)
+    check("E160a 偏离表 65 行：提示篇幅失控（点出行数）",
+          any("偏离表铺到 65 行" in x and "90 页" in x for x in ws_big), str(ws_big))
+    check("E160b 偏离表 5 行：不提示", not any("偏离表铺到" in x for x in ws_small), str(ws_small))
+
+
+def e161():
+    """toc-pages --backfill-index：pagemap 纯标题+层级+文档顺序；索引表页码回填→重新合册→复测闭环。"""
+    if _soffice_path() is None:
+        raise NotImplementedError("本机无 LibreOffice，跳过")
+    work, _ = make_work("w-backfill", "# 响应文件：投标文件\n## 目录\n- 目录\n- 评分索引表\n- 甲节\n- 乙节\n")
+    for leaf in ("甲节", "乙节"):
+        c, o = tk("create", work / "body" / f"{leaf}.docx", "--title", leaf,
+                  "--body", body(f"e161-{leaf}", [{"text": "本节正文。"}]))
+        assert c == 0, o
+    idx = work / "body" / "评分索引表.docx"
+    c, o = tk("create", idx, "--title", "评分索引表", "--body", body("e161-idx", [
+        {"type": "table", "header": ["序号", "评分项", "页码"],
+         "rows": [["1", "甲节", "见对应章节"]]}]))
+    assert c == 0, o
+    vol = _assemble(work)
+    map_path = WORK / "e161-map.json"
+    code, out = tk("toc-pages", vol, "--map", map_path, "--backfill-index", "评分索引表", "--work", work)
+    data = json.loads(map_path.read_text(encoding="utf-8")) if map_path.is_file() else {}
+    entries = data.get("entries") or []
+    titles = [e.get("title") for e in entries]
+    check("E161a pagemap 纯标题+层级、严格文档顺序（无「第X章」前缀）",
+          code == 0 and "评分索引表" in titles and "甲节" in titles and "乙节" in titles
+          and titles.index("评分索引表") < titles.index("甲节") < titles.index("乙节")
+          and all(isinstance(e.get("level"), int) and e["level"] >= 1 for e in entries)
+          and isinstance(data.get("total_pages"), int) and data["total_pages"] >= 1,
+          f"code={code} titles={titles} out={out[-300:]}")
+    jia = next((e for e in entries if e.get("title") == "甲节"), {})
+    expect = (f"P{jia.get('page')}-P{jia.get('end_page')}"
+              if jia.get("end_page") and jia.get("end_page") != jia.get("page") else f"P{jia.get('page')}")
+    cell = Document(str(idx)).tables[0].rows[1].cells[2].text.strip()
+    book = books(work)[0] if books(work) else None
+    check("E161b 回填闭环：索引表页码列写回实测页码、重新合册后整本里也是这个值",
+          code == 0 and "[索引回填]" in out and "页码已稳定" in out
+          and cell == expect and "P" in cell
+          and book is not None and expect in xml(book, "word/document.xml"),
+          f"cell={cell!r} expect={expect!r} out={out[-400:]}")
+
+
+def e162():
+    """索引表里写的是评分项名（评分表原词）时，按 evaluation.md + 来源标注 对到落点章页码。"""
+    if _soffice_path() is None:
+        raise NotImplementedError("本机无 LibreOffice，跳过")
+    outline = ("# 响应文件：投标文件\n## 目录\n- 目录\n- 评分索引表\n- 甲节\n- 乙节\n\n"
+               "## 来源标注\n- 甲节 :: MAND-01, SCORE-01\n")
+    work, _ = make_work("w-backfill-alias", outline)
+    (work / "analysis").mkdir(parents=True, exist_ok=True)
+    (work / "analysis" / "evaluation.md").write_text(
+        "# 评分办法\n\n| 评分项 | 分值 | 落点形态 | 评分要点 | 要点拆分 | 满分档 | 出处 |\n"
+        "|---|---|---|---|---|---|---|\n| 评分甲 | 10 分 | 方案章 | 甲 | — | — | 同文件 |\n",
+        encoding="utf-8")
+    for leaf in ("甲节", "乙节"):
+        c, o = tk("create", work / "body" / f"{leaf}.docx", "--title", leaf,
+                  "--body", body(f"e162-{leaf}", [{"text": "本节正文。"}]))
+        assert c == 0, o
+    idx = work / "body" / "评分索引表.docx"
+    c, o = tk("create", idx, "--title", "评分索引表", "--body", body("e162-idx", [
+        {"type": "table", "header": ["序号", "评分项", "页码"],
+         "rows": [["1", "评分甲", "见对应章节"]]}]))
+    assert c == 0, o
+    vol = _assemble(work)
+    map_path = WORK / "e162-map.json"
+    code, out = tk("toc-pages", vol, "--map", map_path, "--backfill-index", "评分索引表", "--work", work)
+    data = json.loads(map_path.read_text(encoding="utf-8")) if map_path.is_file() else {}
+    jia = next((e for e in data.get("entries") or [] if e.get("title") == "甲节"), {})
+    expect = (f"P{jia.get('page')}-P{jia.get('end_page')}"
+              if jia.get("end_page") and jia.get("end_page") != jia.get("page") else f"P{jia.get('page')}")
+    cell = Document(str(idx)).tables[0].rows[1].cells[2].text.strip()
+    check("E162 评分项名按 evaluation.md + 来源标注 匹配到落点章，不靠标题字面",
+          code == 0 and cell == expect and "匹配 1 行" in out and "没匹配到标题" not in out,
+          f"cell={cell!r} expect={expect!r} out={out[-400:]}")
+
+
 if __name__ == "__main__":
     for name, fn in (("E01", e01), ("E02", e02), ("E03", e03), ("E04", e04), ("E05", e05), ("E06", e06),
                      ("E07", e07), ("E08", e08), ("E09", e09), ("E10", e10), ("E11", e11), ("E12", e12),
@@ -7090,7 +7513,10 @@ if __name__ == "__main__":
                      ("E140", e140), ("E141", e141), ("E142", e142), ("E143", e143),
                      ("E144", e144), ("E145", e145), ("E146", e146),
                      ("E147", e147), ("E148", e148), ("E149", e149), ("E150", e150),
-                     ("E151", e151), ("E152", e152)):
+                     ("E151", e151), ("E152", e152),
+                     ("E153", e153), ("E154", e154), ("E155", e155), ("E156", e156),
+                     ("E157", e157), ("E158", e158), ("E159", e159), ("E160", e160), ("E161", e161),
+                     ("E162", e162)):
         run(name, fn)
     print(f"\n{len(PASS)} 通过 / {len(FAIL)} 失败")
     for f_ in FAIL:

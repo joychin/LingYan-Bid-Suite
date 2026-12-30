@@ -13,7 +13,7 @@ examples_en:
   - "The outline is approved — start writing the sections"
   - "Continue with the next technical section"
   - "Check the commitment figures and duplicated content"
-version: 2.9.0
+version: 2.9.1
 author: 灵燕智能
 ---
 
@@ -71,9 +71,9 @@ author: 灵燕智能
 的事我再停」**，再带半句「对文字有要求随时说，后面的节照办」；开写后**每节开工前
 在回复正文发一行播报**（「生成第 N 节《节标题》」，自查同「自查第 N 节」；句式见
 @tender-writing-suite/references/reply-style.md「步骤播报」）——只写在思考或命令
-说明里用户看不见；**逐节生成按节计步（硬性）**：每节（或每批 3–5 节）开工前在
-回复正文发一行「生成第 N 节《节标题》」再发该节工具调用——35 节至少 35 行（按
-批按批数），开头一句加结尾一句不算，整段写作没有节级播报就是没照做；写作
+说明里用户看不见；**逐节生成按批计步（硬性）**：每批 3–5 节开工前在回复正文
+按节各发一行「生成第 N 节《节标题》」再发该批工具调用（批返回后统一播报自查
+结果）；开头一句加结尾一句不算，整段写作没有节级播报就是没照做；写作
 中途用户说了要求的同样先落盘（每节自查的回显会带上条目）——**未首开禁写第一节**
 （docx_toolkit 拒写 body 节、`check_writing --section` 拒查；首开标记
 `work/review/.progress-opened` 落盘后放行，与入口红线「评审台未首建禁建节」

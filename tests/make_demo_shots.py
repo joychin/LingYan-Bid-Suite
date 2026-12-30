@@ -335,7 +335,11 @@ def main() -> int:
         book = assemble()
         measure(book)
         pages: dict = {}
-        flatten(json.loads((work / "pagemap.json").read_text(encoding="utf-8")), pages)
+        _pm = json.loads((work / "pagemap.json").read_text(encoding="utf-8"))
+        if isinstance(_pm, dict) and isinstance(_pm.get("entries"), list):
+            pages = {e["title"]: e["page"] for e in _pm["entries"] if e.get("title")}
+        else:
+            flatten(_pm, pages)
         index = body / "评分索引表.docx"
         # 原件第二行是横跨两列的组行（一、履约能力），不能往合并区里写：数据写第三行，
         # 行不够由引擎克隆一行出来（格式件只填空格、不加列，列数与标签不变）

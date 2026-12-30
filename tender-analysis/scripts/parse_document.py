@@ -7,6 +7,8 @@
 输出（默认落 work/parse/<文件名含扩展名>/）：
     <名>.md            全文 Markdown（PDF 每页前有 <!-- p:N --> 页码锚点）
     <名>.outline.json  标题树，节点带 start_line/end_line（1 起，闭区间）
+    <名>.elements.json 块序 → 行号区间（copy-from 按行号取原件用）
+    <名>.tables.json   表格几何（网格列宽 + 逐行 gridSpan/vMerge；格式件保真核对用，仅 docx）
     <名>.meta.json     sha256 / 识别方式 / 规模 / 警示
 
 扫描件（图片型 PDF）两段式：首跑栅格化各页到 pages/ 并生成 <名>.transcript.md
@@ -155,7 +157,41 @@ def _table_pipe(tbl) -> list[str]:
     return out
 
 
-def parse_docx(src: Path, L: Lines) -> tuple[str, list[str], list[list[int]]]:
+def _table_geom(tbl) -> dict:
+    """表格几何：网格列宽 + 逐行物理格（gridSpan / vMerge），供格式件保真核对用。
+    只记结构，不记文字（文字在 md 里）。"""
+    from docx.oxml.ns import qn
+
+    grid = tbl._tbl.find(qn("w:tblGrid"))
+    widths = []
+    if grid is not None:
+        for gc in grid.findall(qn("w:gridCol")):
+            try:
+                widths.append(int(gc.get(qn("w:w")) or 0))
+            except (TypeError, ValueError):
+                widths.append(0)
+    rows = []
+    for tr in tbl._tbl.findall(qn("w:tr")):
+        cells = []
+        for tc in tr.findall(qn("w:tc")):
+            pr = tc.find(qn("w:tcPr"))
+            span, vm = 1, ""
+            if pr is not None:
+                gs = pr.find(qn("w:gridSpan"))
+                if gs is not None:
+                    try:
+                        span = int(gs.get(qn("w:val")) or 1)
+                    except (TypeError, ValueError):
+                        span = 1
+                v = pr.find(qn("w:vMerge"))
+                if v is not None:
+                    vm = v.get(qn("w:val")) or "continue"
+            cells.append([span, vm])
+        rows.append(cells)
+    return {"cols": len(widths), "grid": widths, "rows": len(rows), "cells": rows}
+
+
+def parse_docx(src: Path, L: Lines) -> tuple[str, list[str], list[list[int]], list[dict]]:
     try:
         from docx import Document
     except ImportError:
@@ -163,10 +199,12 @@ def parse_docx(src: Path, L: Lines) -> tuple[str, list[str], list[list[int]]]:
     doc = Document(str(src))
     warnings: list[str] = []
     elements: list[list[int]] = []
+    table_geom: list[dict] = []
     styled = False
     for ordinal, block in enumerate(_iter_blocks(doc)):
         start = len(L.lines) + 1  # 下一个将写入的行（1 基）
-        if hasattr(block, "rows"):  # Table
+        is_table = hasattr(block, "rows")
+        if is_table:  # Table
             L.tables += 1
             for line in _table_pipe(block):
                 L.emit(line)
@@ -192,14 +230,18 @@ def parse_docx(src: Path, L: Lines) -> tuple[str, list[str], list[list[int]]]:
         end = len(L.lines)
         if end >= start:
             elements.append([ordinal, start, end])
+            if is_table:
+                g = _table_geom(block)
+                g.update({"start_line": start, "end_line": end})
+                table_geom.append(g)
     L.emit("")
     if styled:
-        return "docx-native", warnings, elements
+        return "docx-native", warnings, elements, table_geom
     _numbering_pass(L)
     if L.headings:
-        return "docx-numbered", warnings, elements
+        return "docx-numbered", warnings, elements, table_geom
     return ("docx-plain", ["未识别出章节结构（无样式标题、无编号），大纲不可用，定位请用关键词检索"],
-            elements)
+            elements, table_geom)
 
 
 # ---------------------------------------------------------------- 编号启发式
@@ -719,6 +761,10 @@ def artifacts_consistent(out_root: Path, stem: str, is_docx: bool, old: dict,
     ol = out_root / f"{stem}.outline.json"
     el = out_root / f"{stem}.elements.json"
     files = [md, ol] + ([el] if is_docx else []) + list(extra_files or [])
+    # 表格几何是新产物：旧版没有这一份、也没有 meta 标记——旧产物照旧按原清单对账，
+    # 不因为多了个新维度就强制重解析（重解析后才会写）
+    if is_docx and old.get("table_geometry"):
+        files.append(out_root / f"{stem}.tables.json")
     if not all(p.is_file() for p in files):
         return False, "解析产物缺失"
     digest = artifacts_digest(files)
@@ -849,9 +895,10 @@ def main() -> None:
     L = Lines()
     pages = None
     elements: list[list[int]] | None = None
+    table_geom: list[dict] | None = None
     try:
         if is_docx:
-            conv, warnings, elements = parse_docx(parse_src, L)
+            conv, warnings, elements, table_geom = parse_docx(parse_src, L)
         elif suffix == ".pdf":
             conv, warnings, pages = parse_pdf(src, L, out_root, args.page_cap)
         else:
@@ -883,6 +930,10 @@ def main() -> None:
         artifact_files.append(out_root / (stem + ".elements.json"))
     if conv == "pdf-scanned-transcript":
         artifact_files.append(transcript_path)
+    if table_geom is not None:
+        (out_root / (stem + ".tables.json")).write_text(
+            json.dumps(table_geom, ensure_ascii=False), encoding="utf-8")
+        artifact_files.append(out_root / (stem + ".tables.json"))
 
     meta = {
         "source": src.name,
@@ -899,6 +950,8 @@ def main() -> None:
         "warnings": warnings,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
+    if table_geom is not None:
+        meta["table_geometry"] = True
     if conv == "pdf-scanned-transcript":
         meta["transcript_sha256"] = sha256_of(transcript_path)
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")

@@ -116,6 +116,13 @@ python3 tests/engine_smoke.py        # 引擎回归电池 E01–E112（内容保
                                      #   E149 合册缺节给名字近似的候选；E150 env-check 依赖预检；
                                      #   E151 rename-book 只改成品名（指纹随迁、字节不变、幂等）；
                                      #   E152 表格 span 合计不符的报错带逐格 span 与改法；
+                                     #   E153–E157 豆包工作真机复盘（合册编号保标题批注锚点+ref/body 断言／
+                                     #   revise 竖向合并硬拦与 delete_row·unmerge／copy-from 不带源
+                                     #   sectPr+超宽表等比缩宽／表格行距自建单倍·拷入按源保真／
+                                     #   format_fidelity 列宽比例+vMerge 与参考格式放行）；
+                                     #   E158–E162 第二批（copy-from 合并同名标题+禁删 H1／inspect 非预期
+                                     #   横向页／偏离表 ≥60 行篇幅提示／pagemap 纯标题有序+索引表回填闭环／
+                                     #   评分项名按 evaluation.md+来源标注 匹配落点章）；
                                      #   改 docx_toolkit 前先补失败用例；E24/E29/E34/E63/E76h 靠 LibreOffice，缺了记失败不跳过
 python3 tests/review_smoke.py        # 评审台服务生命周期电池 R01–R16（零第三方依赖，跨平台）；
                                      #   动 serve_review 的探活/关停、build_review 的交付链接回显前先补失败用例
@@ -136,6 +143,8 @@ python3 tests/chain_smoke.py         # 写作主链路电池 C01–C27（发版�
                                      #   落点去重；preflight details/materials）；
                                      #   C29–C31 缺件与拍板清单（红灯/丢分/待确认/人工核对四组）／
                                      #   --outline 前置区提示／单节自查进度行；C32 承诺数字+单位匹配）；
+                                     #   C33 DQ 落点在评分项章下按挂载节点取节文件（不报假红灯）／
+                                     #   报价表表头「价格（不含税）」能认出并按空白金额格报红；
                                      #   改环节产物路径/交接约定/门闸行为前先补用例
 python3 evals/run_evals.py           # 触发正/负例评测（发版闸项，改 description/examples 后必跑）：
                                      #   ZCode CLI 无头真跑判路由，判分全机械，留痕 evals/runs/；
@@ -203,13 +212,33 @@ python3 listing/build_package.py     # 发版打包：产出 out-zips/tender-wri
   全部是确定性脚本；SKILL.md 只装流程纪律，不装可脚本化的逻辑。增补纪律（节奏/停轮/门类
   规则）前先问能否做成产物前置检查或脚本闸——能就做机制，不能才写进 SKILL.md，且只写在门粒度。
 - **招标格式件只拷不改是红线**（入口红线 8；用户 2026-11-24 拍板：擅自改模板=废标级，
-  版面难看不加调宽工具、加批注请用户手动处理）。机制是 `docx_toolkit.format_fidelity`：
+  版面难看不加调宽工具、加批注请用户手动处理；2026-12-30 豆包工作真机复盘后用户拍板
+  折中：**结构保真、版面可归一**）。机制是 `docx_toolkit.format_fidelity`：
   按目录「来源标注」的 TPL 编号回分析登记表取出处区间（编号=模板表行序，与
   `_registry_payload` 同口径；「同文件」依次退到登记表头部声明、sources.json 主文件、
   唯一的那份解析产物），在解析 md 里找原件表，与节内表格比网格列数、标签保留、整表
-  存在；`check_writing --section`／全局校验与 `assemble` 三道共用，`--allow-format-change`
-  只在用户对话明确同意后使用。**触发只认目录「来源标注」**——指引依据列是模型写的，
-  错挂 TPL 会把无关的节拖进来误报。动它之前先看 `tests/engine_smoke.py`（E40）。
+  存在，**以及列宽比例（等比缩宽放行）与合并格结构**（E157）；`check_writing --section`／
+  全局校验与 `assemble` 三道共用，`--allow-format-change` 只在用户对话明确同意后使用。
+  **触发只认目录「来源标注」**——指引依据列是模型写的，错挂 TPL 会把无关的节拖进来误报。
+  几何比对数据在 `parse/<源>/<源>.tables.json`（`parse_document.py` 新出：网格列宽 + 逐行
+  gridSpan/vMerge；旧解析产物没有这份就跳过这两项）。**参考格式**＝解析 md 表格附近
+  7 行内写「仅供参考/自行编制/自拟」的 TPL（招标原件自己允许自排）：保真只核表头与
+  列数，可用 `revise --cell T1R1C1 --mode unmerge` 拆整表竖向合并、`--mode delete_row`
+  删空行；刚性表超版心时由 `copy-from` 自动等比缩列宽并回显 `[表格宽度]`（`_shrink_table_to_width`，
+  只改 gridCol/tblW/tcW 比例）。`copy-from` 不再带源文档分节/页面设置（源横版不传染，
+  宽表节要横向只能 `create --landscape`，E155）。动它之前先看 `tests/engine_smoke.py`
+  （E40/E155/E157）与 `tests/chain_smoke.py`（C33：DQ 落点评分章下的叶子不许被
+  「别家评分项章」规则滤成空、报价表表头「价格（不含税）」要认得出）。
+- **交付闭环与合册护栏（2026-12-30 第二批，豆包工作复盘）**：`pagemap.json` 改为
+  `{total_pages, entries:[{title,level,page,end_page,label}]}`，纯标题、层级、起止页、
+  严格文档顺序（E161）；`toc-pages --backfill-index <节名>` 走回填闭环——实测页码→回填
+  索引表节文件→按 `work/tmp/assemble-options.json`（assemble 成功后写）重出整本→复测，
+  直到页码区间稳定；`_write_pagemap`/`_backfill_index_section`/`_assemble_from_saved`。
+  `copy-from` 默认合并同名标题（`--no-merge-title` 关，`_title_key` 去格式/编号前缀，E158）；
+  `revise --para --mode delete` 拒绝删节内唯一 Heading 1（E158b）；`inspect --work` 查
+  非预期横向页（节文件横向白名单，`_landscape_audit`，E159）；偏离表铺到 60 行以上提示
+  篇幅失控（E160）；`tender-writing/SKILL.md` 播报不再硬编码「35 节 35 行」。改之前先看
+  `tests/engine_smoke.py`（E158–E162）与 `tests/chain_smoke.py`（C13 的 pagemap 形态）。
 - **文档检查只读不拦**（`docx_toolkit inspect`；`check_writing` 的单节自查与全局校验
   后面跟同一段，不改变退出码）：结果 = 一行结论 + 一张表（位置／问题／依据／确定还是
   疑似）+ 定位行 + 已检查范围，用户要求修订才动文件。检查自身出错只产出一条「没能
@@ -677,7 +706,18 @@ python3 listing/build_package.py     # 发版打包：产出 out-zips/tender-wri
   批注读写只走 `_comments_root`/`_comments_flush`，禁止直摸 `part._blob`（python-docx ≥1.2 下
   是死存储，跨进程第二次加的批注正文会丢）；取段落全文一律 `para_text_full()`
   （`paragraph.text` 漏超链接与修订插入里的文字）；清格重写走 `_rewrite_cell_text()`
-  （`cell.text = ""` 连批注锚一起抹）；`base-template.docx` 是 `make_template.py` 从
+  （`cell.text = ""` 连批注锚一起抹）；**合册编号只加前缀、不重建段落**（`_prefix_para_text`）——
+  旧 `_rewrite_para_text` 删光全部 w:r，标题上的 commentReference 一起被洗掉、Word 里看不见，
+  而合册按 comments.xml 报条数发现不了；合册落盘前断言「新并进来的批注体 ⊆ 正文引用」且
+  「正文引用 ⊆ 批注体」，对不上 `die(2)` 不落盘（E153）。**revise 竖向合并延续位硬拦**：
+  `tbl.cell()` 会把延续位解析回起始格，旧 guarding 是死代码、打印一句就写进锚点且退出码 0；
+  现在按请求坐标先查 `_row_grid`，延续位直接 `die(2)`，删整行用 `--mode delete_row`
+  （删后 `_normalize_vmerge_table` 归整）、参考格式拆合并用 `--mode unmerge`（E154）。
+  **横向区段闭合失败必须硬失败**：`_apply_landscape_regions` 找不到下一章标题不再「按到文末
+  处理」，向后找不到任何可闭合标题就 `die(2)` 不落盘（E155）；`copy-from` 也不带源文档的
+  `w:sectPr`。**表格行距**：`_make_tr` 给单元格显式写单倍（不写就继承正文 Normal 1.5 倍，
+  自建表反被自己的 inspect 报「表内行距偏大」）；`copy-from` 按源文档生效行距补显式
+  （源单倍→单倍，E156）。`base-template.docx` 是 `make_template.py` 从
   `setup_styles` 生成的，改样式定义后必须重跑；内置标题族的定义只有 `_HEADING_SPECS`
   一份（基准模板与用户模板缺样式时的补建共用），**斜体显式关**（`_apply_heading_spec`：python-docx
   默认模板的四级标题自带斜体，三层目录成常态后要点节下的小标题普遍落四级，常州真实工作区重合册

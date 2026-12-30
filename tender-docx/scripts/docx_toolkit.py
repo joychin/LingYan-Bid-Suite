@@ -35,6 +35,7 @@ import math
 import os
 import random
 import re
+import subprocess
 import sys
 import time
 import unicodedata
@@ -1034,21 +1035,34 @@ def _get_style(doc: Document, name: str):
         return None
 
 
-def _rewrite_para_text(p, new_text: str) -> None:
-    """整段换文本，保留首个 run 的字体格式（用户模板的标题样式不被覆盖）。"""
-    fmt = None
-    if p.runs:
-        r0 = p.runs[0]
-        fmt = (r0.font.name, r0.font.size, r0.font.bold)
-    for r in list(p.runs):
-        r._element.getparent().remove(r._element)
-    run = p.add_run(new_text)
-    if fmt and fmt[0]:
-        run.font.name = fmt[0]
-    if fmt and fmt[1]:
-        run.font.size = fmt[1]
-    if fmt and fmt[2] is not None:
-        run.font.bold = fmt[2]
+def _prefix_para_text(p, prefix: str) -> None:
+    """在段落文字前插编号前缀，不改写原有 run——批注锚点、超链接、修订插入都保留。
+
+    旧实现把段落里所有 w:r 删光再重建：包着 commentReference 的那个 run 一起被删，
+    标题上的批注成了「体还在、Word 里看不见」的孤儿；合册按 comments.xml 报条数，
+    自己发现不了。合册编号只需要在标题前加前缀，用不着重建整段。"""
+    if not prefix:
+        return
+    rpr = None
+    for r_el in p._p.iter(qn("w:r")):
+        if any(a.tag in (qn("w:del"), qn("w:moveFrom")) for a in r_el.iterancestors()):
+            continue
+        if r_el.find(qn("w:t")) is not None:
+            rp = r_el.find(qn("w:rPr"))
+            rpr = _deepcopy(rp) if rp is not None else None
+            break
+    run = OxmlElement("w:r")
+    if rpr is not None:
+        run.append(rpr)
+    t = OxmlElement("w:t")
+    t.text = prefix
+    t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    run.append(t)
+    ppr = p._p.find(qn("w:pPr"))
+    if ppr is not None:
+        ppr.addnext(run)
+    else:
+        p._p.insert(0, run)
 
 
 _CORE_PART = "/docProps/core.xml"
@@ -1553,6 +1567,74 @@ def _content_width_twips(doc: Document) -> int:
     return 8505  # 15cm 兜底
 
 
+def _shrink_table_to_width(tbl_el, usable_tw: int) -> tuple[bool, int, int]:
+    """表格总宽超过版心时等比缩列宽（只改几何，不动列数/标签/合并结构）。
+    返回 (是否缩过, 原宽 twips, 新宽 twips)。"""
+    grid = tbl_el.find(qn("w:tblGrid"))
+    if grid is None:
+        return False, 0, 0
+    cols = []
+    for gc in grid.findall(qn("w:gridCol")):
+        try:
+            cols.append(int(gc.get(qn("w:w")) or 0))
+        except (TypeError, ValueError):
+            cols.append(0)
+    total = sum(cols)
+    if total <= 0 or total <= usable_tw:
+        return False, total, total
+    ratio = usable_tw / total
+    new = [max(1, round(w * ratio)) for w in cols]
+    new[-1] += usable_tw - sum(new)      # 最后一列吃掉舍入误差，总和精确等于版心
+    for gc, w in zip(grid.findall(qn("w:gridCol")), new):
+        gc.set(qn("w:w"), str(w))
+    tblpr = tbl_el.find(qn("w:tblPr"))
+    if tblpr is not None:
+        tw = tblpr.find(qn("w:tblW"))
+        if tw is not None:
+            tw.set(qn("w:w"), str(usable_tw))
+            tw.set(qn("w:type"), "dxa")
+    for tc in tbl_el.iter(qn("w:tc")):
+        tcpr = tc.find(qn("w:tcPr"))
+        tcw = tcpr.find(qn("w:tcW")) if tcpr is not None else None
+        if tcw is not None:
+            try:
+                tcw.set(qn("w:w"), str(max(1, round(int(tcw.get(qn("w:w")) or 0) * ratio))))
+            except (TypeError, ValueError):
+                pass
+    return True, total, usable_tw
+
+
+def _preserve_copied_table_spacing(src_tbl, clone_tbl, src_doc, tgt_doc) -> None:
+    """拷入表格的段落行距按源文档生效值补显式：源文档 Normal 多是单倍，目标模板/公司版式
+    正文 1.5 倍——不补显式，表格行高会被灌大（2026-12-30 真机：偏离表 223 行撑到 90 页、
+    索引表 19 行格子高一倍）。源段落有直写行距的跳过（clone 自带）。"""
+    from docx.shared import Pt
+    from docx.text.paragraph import Paragraph
+
+    src_ps = list(src_tbl.iter(qn("w:p")))
+    cl_ps = list(clone_tbl.iter(qn("w:p")))
+    if len(src_ps) != len(cl_ps):
+        return
+    for sp, cp in zip(src_ps, cl_ps):
+        sppr = sp.find(qn("w:pPr"))
+        if sppr is not None and sppr.find(qn("w:spacing")) is not None:
+            continue
+        try:
+            spf = Paragraph(sp, src_doc).paragraph_format
+            cpf = Paragraph(cp, tgt_doc).paragraph_format
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            cpf.line_spacing = spf.line_spacing if spf.line_spacing is not None else 1.0
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            cpf.space_before = spf.space_before if spf.space_before is not None else Pt(0)
+            cpf.space_after = spf.space_after if spf.space_after is not None else Pt(0)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _col_profiles(hspecs, rspecs, grid_w: int) -> tuple[list[int], list[int]]:
     """各列 (最长字数, 最长显示宽[半字符单位：全角2/半角1])。
     合并格（span>1 / vm）不参与——跨列长度无法归属单列。"""
@@ -1702,6 +1784,12 @@ def _make_tr(specs: list[tuple[str, int, str | None]], col_w: list[int], *,
         tc.append(tcPr)
         p = OxmlElement("w:p")
         ppr = OxmlElement("w:pPr")
+        sp = OxmlElement("w:spacing")   # 表格内单倍：不显式写会继承正文 Normal 的 1.5 倍
+        sp.set(qn("w:before"), "0")
+        sp.set(qn("w:after"), "0")
+        sp.set(qn("w:line"), "240")
+        sp.set(qn("w:lineRule"), "auto")
+        ppr.append(sp)
         ind = OxmlElement("w:ind")
         ind.set(qn("w:firstLine"), "0")
         ind.set(qn("w:firstLineChars"), "0")
@@ -1980,6 +2068,9 @@ def _rewrite_cell_text(cell, text: str) -> None:
 def cmd_revise(args) -> None:
     if not args.cell and not args.para:
         die("需要 --para P# 或 --cell T#R#C#（read 视图核对坐标）")
+    if args.mode in ("delete_row", "unmerge") and not args.cell:
+        die("--mode delete_row / unmerge 需要 --cell T#R#C#（delete_row 删该格所在整行，"
+            "unmerge 解该表竖向合并；删段落用 --para P# --mode delete）")
     doc = Document(args.path)
     if args.cell:
         m = re.match(r"T(\d+)R(\d+)C(\d+)$", args.cell, re.I)
@@ -1989,6 +2080,36 @@ def cmd_revise(args) -> None:
         tbl = _find_table(doc, t)
         if r > len(tbl.rows):
             die(f"格 {args.cell} 越界（该表 {len(tbl.rows)} 行 × {len(tbl.columns)} 列）")
+        if args.mode == "unmerge":
+            # 参考格式（招标写明「表格格式仅供参考/内容自拟」）才该用：解除整表竖向合并，
+            # 成对合并行变成逐行独立格，便于按实际条目数逐行填；行列与文字不动。
+            n_vm = 0
+            for tc in tbl._tbl.iter(qn("w:tc")):
+                pr = tc.find(qn("w:tcPr"))
+                if pr is None:
+                    continue
+                for vm in pr.findall(qn("w:vMerge")):
+                    pr.remove(vm)
+                    n_vm += 1
+            if not n_vm:
+                die(f"T{t} 没有竖向合并格——不用拆（跨列合并/行结构别的改动请走 --allow-format-change 或重建）")
+            _save_doc(doc, args.path)
+            print(f"[已拆合并] {args.path}（T{t} 解除 {n_vm} 个竖向合并格；行列与文字不动）")
+            print("  ⚠️ 仅参考格式（原件写明「仅供参考/自拟」）可用；刚性格式件拆了会被保真核对拦下")
+            return
+        if args.mode == "delete_row":
+            if r == 1:
+                die(f"{args.cell} 在第 1 行——表头行不删（格式件表头/标签保真）")
+            tr = tbl.rows[r - 1]._tr
+            tr.getparent().remove(tr)
+            _normalize_vmerge_table(tbl)
+            _save_doc(doc, args.path)
+            print(f"[已删行] {args.path}（T{t}R{r} 已删，合并关系已归整）")
+            print("  ⚠️ 行号已变化：后续 revise/comment 前先重新 read 取坐标")
+            return
+        if args.mode == "delete":
+            die(f"--cell 不能删行：删整行用 --mode delete_row（本格清空用 --mode replace --text \"\"）；"
+                f"删段落用 --para P# --mode delete")
         if args.mode == "insert_after":
             # 在该格所在行之后插一个空行：克隆该行网格（列宽/跨列随行保留）、清空文字。
             # 格式件模板空行不够时的正路——不校验查重；插行后行号变化须重读坐标。
@@ -1996,7 +2117,8 @@ def cmd_revise(args) -> None:
             for tc_el in tr.findall(qn("w:tc")):
                 tcpr = tc_el.find(qn("w:tcPr"))
                 if tcpr is not None and tcpr.find(qn("w:vMerge")) is not None:
-                    die("该行含竖向合并格——插行请选普通数据行（克隆合并行会带出悬挂续行）")
+                    die("该行含竖向合并格——插行请选普通数据行（克隆合并行会带出悬挂续行）；"
+                        "成对合并行按现有行对填，多余的空行用 --mode delete_row 删掉")
             new_tr = _deepcopy(tr)
             for tc_el in new_tr.findall(qn("w:tc")):
                 ps = tc_el.findall(qn("w:p"))
@@ -2010,17 +2132,21 @@ def cmd_revise(args) -> None:
             print(f"[已插行] {args.path}（T{t}R{r} 之后新增空行，网格随原行克隆）")
             print("  ⚠️ 行号已变化：后续 revise/comment 前先重新 read 取坐标")
             return
+        # 竖向合并延续位：先按请求坐标看物理格，延续格直接拦下（tbl.cell() 会把延续位
+        # 解析回上方起始格，旧 guarding 因此永不触发，静默改到锚点格还把退出码给 0）
+        for tc_g, start_g, span_g, vm_g in _row_grid(tbl.rows[r - 1]):
+            if start_g <= c < start_g + span_g and vm_g == "continue":
+                anch = _grid_anchor(tbl, r, c) or (r, c)
+                die(f"{args.cell} 是竖向合并的延续位（内容在上方承载格 T{t}R{anch[0]}C{anch[1]}）——"
+                    f"请改写成承载格坐标；要拆合并请用 --mode delete_row 删掉多余行或按参考格式处理")
         try:
             tc = tbl.cell(r - 1, c - 1)._tc
         except Exception:
             die(f"格 {args.cell} 越界（该表 {len(tbl.rows)} 行 × {len(tbl.columns)} 列）")
-        # 合并区坐标解析回承载格后写入并点名（旧版「延续位」守卫是死代码——
-        # tbl.cell() 已把延续位解析回起始格，die 永远不触发）
         anch = _grid_anchor(tbl, r, c)
         if anch is not None and (anch[0] != r or anch[1] != c):
             print(f"  （{args.cell} 位于合并区，已写入承载格 T{t}R{anch[0]}C{anch[1]}）")
-        # 合并格守卫：跨列合并行的延续位写入会静默落到锚点格（实测页码错进组行），
-        # 竖向合并延续位写入会落进看不见的续格——都直接拦下并指路
+        # 跨列合并行的延续位写入会静默落到锚点格（实测页码错进组行）——直接拦下并指路
         row_tcs = tbl.rows[r - 1].cells
         first_idx = next((i for i, cc in enumerate(row_tcs) if cc._tc is tc), c - 1)
         if first_idx != c - 1:
@@ -2038,6 +2164,14 @@ def cmd_revise(args) -> None:
         return
     para = _find_para(doc, args.para)
     if args.mode == "delete":
+        try:
+            _sn = para.style.name if para.style is not None else ""
+        except Exception:  # noqa: BLE001
+            _sn = ""
+        if _sn in ("Heading 1", "标题 1"):
+            die(f"P{args.para} 是节的一级标题（{para_text_full(para._p).strip()[:24]}）——"
+                f"删了合册找不到章标题、整章编号丢失；重复标题用 copy-from 默认的 [合并标题] 跳过，"
+                f"确实要换标题直接 revise 改文字")
         para._p.getparent().remove(para._p)
         n_orphan = _purge_orphan_bodies(doc)
         _save_doc(doc, args.path)
@@ -2186,6 +2320,70 @@ def _grid_anchor(tbl, r: int, c: int) -> tuple[int, int] | None:
                 return r, start
             return r, start
     return r, c  # 列越界：原样返回，交由上层报「上没有批注」
+
+
+def _normalize_vmerge_table(tbl) -> None:
+    """删行后归整竖向合并：单格组去掉 vMerge，上端缺失的续行升为 restart。
+    不碰有内容的格（只改 tcPr/w:vMerge 属性），gridSpan 不动。"""
+    rows = list(tbl.rows)
+    max_col = 0
+    for row in rows:
+        for _tc, start, span, _vm in _row_grid(row):
+            max_col = max(max_col, start + span - 1)
+
+    def _cells_at(col: int) -> list:
+        out = []
+        for row in rows:
+            hit = None
+            for tc, start, span, vm in _row_grid(row):
+                if start <= col < start + span:
+                    hit = (tc, span, vm)
+                    break
+            out.append(hit)
+        return out
+
+    def _set_vm(tc, val):
+        tcpr = tc.find(qn("w:tcPr"))
+        if tcpr is None:
+            tcpr = OxmlElement("w:tcPr")
+            tc.insert(0, tcpr)
+        for old in tcpr.findall(qn("w:vMerge")):
+            tcpr.remove(old)
+        if val is None:
+            return
+        vm = OxmlElement("w:vMerge")
+        if val == "restart":
+            vm.set(qn("w:val"), "restart")
+        tcpr.append(vm)
+
+    for col in range(1, max_col + 1):
+        items = _cells_at(col)
+        i = 0
+        while i < len(items):
+            hit = items[i]
+            if not hit or hit[1] != 1 or hit[2] is None:
+                i += 1
+                continue
+            # 归组：连续的同列 vMerge 格（restart/continue/continue…）
+            grp = [hit]
+            j = i + 1
+            while j < len(items):
+                nxt = items[j]
+                if nxt and nxt[1] == 1 and nxt[2] in ("continue", "restart"):
+                    if nxt[2] == "restart" and len(grp) > 0:
+                        break
+                    if nxt[2] == "continue":
+                        grp.append(nxt)
+                        j += 1
+                        continue
+                break
+            if len(grp) == 1:
+                _set_vm(grp[0][0], None)
+            else:
+                _set_vm(grp[0][0], "restart")
+                for tc, _span, _vm in grp[1:]:
+                    _set_vm(tc, "continue")
+            i = j
 
 
 def _comment_locs(doc: Document) -> tuple[dict[str, str], dict[str, tuple[int, int]]]:
@@ -2662,6 +2860,15 @@ def cmd_render_page(args) -> None:
 
 # ---------------------------------------------------------------- copy-from
 
+def _title_key(s: str) -> str:
+    """标题归一（copy-from 判重标题）：去空白、去前置编号/格式编号、去尾括注编号。"""
+    t = re.sub(r"\s+", "", str(s or ""))
+    t = re.sub(r"^(?:格式|附件)[一二三四五六七八九十0-9]+(?:[-－—][0-9]+)*[、.．:：]?", "", t)
+    t = re.sub(r"^(?:第[0-9一二三四五六七八九十百]+[章节]|[0-9]+(?:\.[0-9]+)*|[一二三四五六七八九十]+[、.．]?)", "", t)
+    t = re.sub(r"[（(]?(?:格式|附件)[一二三四五六七八九十0-9]+(?:[-－—][0-9]+)*[)）]?$", "", t)
+    return t.strip("：: ")
+
+
 def cmd_copy_from(args) -> None:
     src_path = Path(args.source)
     tgt_path = Path(args.target)
@@ -2710,6 +2917,7 @@ def cmd_copy_from(args) -> None:
 
     src_doc = Document(str(src_path))
     tgt_doc = Document(str(tgt_path))
+    usable_tw = _content_width_twips(tgt_doc)
     blocks = list(iter_blocks(src_doc))
     src_stem_map = {s.style_id: s for s in src_doc.styles if getattr(s, "style_id", None)}
     tgt_style_ids = {s.style_id for s in tgt_doc.styles if getattr(s, "style_id", None)}
@@ -2720,16 +2928,46 @@ def cmd_copy_from(args) -> None:
     img_copied = 0
     img_skipped: list[str] = []
     clean: dict[str, int] = {}
+    sect_dropped = 0
+    shrunk: list[tuple[int, int]] = []
+    target_title_key = ""
+    if not getattr(args, "no_merge_title", False):
+        _h1 = next((pp for pp in tgt_doc.paragraphs
+                    if pp.style is not None and pp.style.name in ("Heading 1", "标题 1")), None)
+        if _h1 is not None:
+            target_title_key = _title_key(para_text_full(_h1._p))
+    title_checked = False
+    skipped_title = ""
     for e in selected:
         if e[0] >= len(blocks):
             continue
         blk = blocks[e[0]]
         el = blk._p if hasattr(blk, "_p") else blk._tbl
+        if el.tag == qn("w:p") and not title_checked:
+            _ptxt = para_text_full(el)
+            if _ptxt.strip():
+                title_checked = True
+                if target_title_key and _title_key(_ptxt) == target_title_key:
+                    skipped_title = _ptxt.strip()
+                    continue
         clone, n_img, skipped, st = _clone_with_images(el, src_doc, tgt_doc)
         img_copied += n_img
         img_skipped.extend(skipped)
         for k, v in st.items():
             clean[k] = clean.get(k, 0) + v
+        if el.tag == qn("w:tbl"):
+            _preserve_copied_table_spacing(el, clone, src_doc, tgt_doc)
+            ok, old_w, new_w = _shrink_table_to_width(clone, usable_tw)
+            if ok:
+                shrunk.append((old_w, new_w))
+        else:
+            # 分节/页面设置不随正文拷入（源招标的横向节会把整份节文件带成横向；
+            # 宽表节要横向请 create --landscape）
+            ppr = clone.find(qn("w:pPr"))
+            if ppr is not None:
+                for sp in ppr.findall(qn("w:sectPr")):
+                    ppr.remove(sp)
+                    sect_dropped += 1
         for pstyle in clone.findall(".//" + qn("w:pStyle")):
             sid = pstyle.get(qn("w:val"))
             if sid and sid not in tgt_style_ids and sid in src_stem_map:
@@ -2745,6 +2983,16 @@ def cmd_copy_from(args) -> None:
         copied += 1
     _save_doc(tgt_doc, tgt_path)
     print(f"[已拷贝] {copied} 个元素 → {tgt_path}（{src_path.name} L{lo}-L{hi}，段落/表格/图片保真）")
+    if skipped_title:
+        print(f"  [合并标题] 源区间首段「{skipped_title[:30]}」与节标题同名（去格式编号后一致），未重复拷入")
+    if sect_dropped:
+        print(f"  （源文档的 {sect_dropped} 处分节/页面设置未带入——节页面跟本文件；"
+              f"宽表节要横向请 create --landscape）")
+    if shrunk:
+        shown = "；".join(f"{a / 567:.1f} → {b / 567:.1f} 厘米" for a, b in shrunk[:3])
+        more = f" 等 {len(shrunk)} 张" if len(shrunk) > 3 else ""
+        print(f"  [表格宽度] 超版心的表格已按比例缩列宽：{shown}{more}"
+              f"（列数/标签/合并结构不变；要保原宽的横向节用 create --landscape）")
     if img_skipped:
         shown = "、".join(img_skipped[:6]) + ("…" if len(img_skipped) > 6 else "")
         print(f"  ⚠️ {len(img_skipped)} 个图形未能拷入（EMF/WMF 等格式不支持，或图形缺少关系 ID）：{shown}")
@@ -4845,6 +5093,102 @@ def _ff_same_leaf(a: str, b: str) -> bool:
     return re.sub(r"\s+", "", a) == re.sub(r"\s+", "", b) or sanitize_name(a) == sanitize_name(b)
 
 
+_FF_REF_RE = re.compile(r"仅供参考|自行编制|自行拟定|自拟")
+
+
+def _ff_ref_note(md_lines: list[str], t: dict) -> bool:
+    """招标原件自己写明「表格格式仅供参考/内容自拟」——参考格式：合并格/行列可由响应人自排，
+    只保表头与列数（真机：评审索引表原文就带这句话）。"""
+    lo, hi = t["lo"], t["hi"]
+    for i in range(max(0, lo - 7), min(len(md_lines), hi + 3)):
+        if _FF_REF_RE.search(md_lines[i] or ""):
+            return True
+    return False
+
+
+def _ff_table_geom_for(work: Path, fname: str, lo: int, cache: dict) -> dict | None:
+    path = work / "parse" / fname / (Path(fname).stem + ".tables.json")
+    if path not in cache:
+        try:
+            cache[path] = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            cache[path] = None
+    data = cache[path]
+    if not isinstance(data, list):
+        return None
+    for g in data:
+        try:
+            if int(g.get("start_line", -1)) == lo:
+                return g
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _ff_doc_table_geom(tbl) -> tuple[list[int], list[tuple]]:
+    grid = tbl._tbl.find(qn("w:tblGrid"))
+    widths = []
+    if grid is not None:
+        for gc in grid.findall(qn("w:gridCol")):
+            try:
+                widths.append(int(gc.get(qn("w:w")) or 0))
+            except (TypeError, ValueError):
+                widths.append(0)
+    rows = []
+    for tr in tbl._tbl.findall(qn("w:tr")):
+        cells = []
+        for tc in tr.findall(qn("w:tc")):
+            pr = tc.find(qn("w:tcPr"))
+            span, vm = 1, ""
+            if pr is not None:
+                gs = pr.find(qn("w:gridSpan"))
+                if gs is not None:
+                    try:
+                        span = int(gs.get(qn("w:val")) or 1)
+                    except (TypeError, ValueError):
+                        span = 1
+                v = pr.find(qn("w:vMerge"))
+                if v is not None:
+                    vm = v.get(qn("w:val")) or "continue"
+            cells.append((span, vm))
+        rows.append(tuple(cells))
+    return widths, rows
+
+
+def _ff_table_structure_issues(fname: str, tid: str, name: str, t: dict, geom: dict,
+                               widths: list[int], rows: list[tuple]) -> list[str]:
+    """列宽比例与合并格结构：刚性格式件除「超版心等比缩宽」外不许动几何。
+    原件自己写「仅供参考/自拟」的节（参考格式）不跑这两项。"""
+    out: list[str] = []
+    src_grid = geom.get("grid") or []
+    if len(src_grid) == len(widths) and sum(src_grid) > 0 and sum(widths) > 0:
+        st, tt = sum(src_grid), sum(widths)
+        bad = [i + 1 for i, (a, b) in enumerate(zip(src_grid, widths))
+               if abs(a / st - b / tt) > 0.02]
+        if bad:
+            out.append(f"{fname} 招标格式件表格列宽比例与原件不一致（{tid} {name}）："
+                       f"第 {'、'.join(map(str, bad[:8]))} 列——除超版心时等比缩列宽外，列宽不许改")
+    src_rows = []
+    for row in geom.get("cells") or []:
+        try:
+            src_rows.append(tuple((int(c[0]), c[1] or "") for c in row))
+        except (TypeError, ValueError, IndexError):
+            continue
+    if src_rows:
+        src_merge = [r for r in set(src_rows) if any(sp > 1 or vm for sp, vm in r)]
+        tgt_set = set(rows)
+        if src_merge:
+            missing = [r for r in src_merge if r not in tgt_set]
+            if missing:
+                out.append(f"{fname} 招标格式件表格合并结构与原件不一致（{tid} {name}）："
+                           f"原件含合并格/跨列的行有 {len(src_merge)} 种，节内缺 {len(missing)} 种"
+                           f"——行列与合并格一个不动（招标写明「仅供参考」的节除外）")
+        elif any(any(sp > 1 or vm for sp, vm in r) for r in rows):
+            out.append(f"{fname} 招标格式件原件没有合并格，节内表格加了合并（{tid} {name}）"
+                       f"——按原件网格重建，不许自行合并")
+    return out
+
+
 def format_fidelity(work: Path, allow: set[str] | None = None, only: Path | None = None) -> list[str]:
     """格式件保真核对：挂了 TPL 的节，节内表格须与招标原件的格式表同一网格。
     返回问题清单（空=通过）；只读不落盘。原件比对依据是解析 md（不依赖招标 docx
@@ -4865,6 +5209,8 @@ def format_fidelity(work: Path, allow: set[str] | None = None, only: Path | None
     guide_rows = [r for r in _ff_md_rows(_ff_read(body_dir / "写作指引.md")) if r[0].strip() != "节"]
     allow = allow or set()
     md_tables: dict[str, list[dict]] = {}
+    md_lines: dict[str, list[str]] = {}
+    geom_cache: dict = {}
     issues: list[str] = []
     if only is not None:
         sections = [Path(only)]
@@ -4898,7 +5244,8 @@ def format_fidelity(work: Path, allow: set[str] | None = None, only: Path | None
             if not md.is_file():
                 continue
             if fname not in md_tables:
-                md_tables[fname] = _ff_md_tables(md.read_text(encoding="utf-8", errors="replace").splitlines())
+                md_lines[fname] = md.read_text(encoding="utf-8", errors="replace").splitlines()
+                md_tables[fname] = _ff_md_tables(md_lines[fname])
             material = []
             for tok in ((row[3] if row is not None else "") or "").split("，"):
                 mm = _FF_MATERIAL_RE.match(tok.strip())
@@ -4918,22 +5265,27 @@ def format_fidelity(work: Path, allow: set[str] | None = None, only: Path | None
         if not hits:
             continue
         doc = Document(str(p))
+        doc_tables = list(doc.tables)
         sec_tabs: list[tuple[int, int]] = []
         sec_texts: set[str] = set()
-        for t in doc.tables:
-            grid = t._tbl.find(qn("w:tblGrid"))
+        per_tab_texts: list[set[str]] = []
+        for tb in doc_tables:
+            grid = tb._tbl.find(qn("w:tblGrid"))
             try:
-                cols = len(grid.findall(qn("w:gridCol"))) if grid is not None else len(t.columns)
+                cols = len(grid.findall(qn("w:gridCol"))) if grid is not None else len(tb.columns)
             except Exception:
                 cols = 0
-            sec_tabs.append((cols, len(t.rows)))
+            sec_tabs.append((cols, len(tb.rows)))
+            own: set[str] = set()
             seen: list = []
-            for table_row in t.rows:
+            for table_row in tb.rows:
                 for cell in table_row.cells:
                     if any(cell._tc is tc for tc in seen):
                         continue
                     seen.append(cell._tc)
-                    sec_texts.add(re.sub(r"\s+", "", cell_text_full(cell)))
+                    own.add(re.sub(r"\s+", "", cell_text_full(cell)))
+            per_tab_texts.append(own)
+            sec_texts |= own
         tag = "、".join(dict.fromkeys(f"{tid} {name}".strip() for _, tid, name in hits))
         origins = "、".join(f"L{t['lo']}" + (f"-L{t['hi']}" if t["hi"] != t["lo"] else "")
                            + f"（{t['rows']} 行 × {t['cols']} 列）" for t, _, _ in hits)
@@ -4943,12 +5295,22 @@ def format_fidelity(work: Path, allow: set[str] | None = None, only: Path | None
             continue
         shape = "、".join(f"{r} 行 × {c} 列" for c, r in sec_tabs)
         for t, tid, name in hits:
-            if any(c == t["cols"] for c, _ in sec_tabs):
+            matched = [i for i, (c, _r) in enumerate(sec_tabs) if c == t["cols"]]
+            if matched:
                 labels = list(dict.fromkeys(t["labels"]))
                 kept = [x for x in labels if any(x in s for s in sec_texts)]
                 if labels and len(kept) * 2 < len(labels):
                     issues.append(f"{p.name} 招标格式件表格列数与原件一致，但原件标签只保留 "
                                   f"{len(kept)}/{len(labels)}（{tid} {name}）——核对是否重建了表")
+                src_file = (registry.get(tid) or {}).get("file") or ""
+                mdls = md_lines.get(src_file, [])
+                if mdls and not _ff_ref_note(mdls, t):
+                    best = max(matched, key=lambda i: sum(1 for x in labels
+                                                          if any(x in s for s in per_tab_texts[i])))
+                    geom = _ff_table_geom_for(work, src_file, t["lo"], geom_cache)
+                    if geom:
+                        widths, tgt_rows = _ff_doc_table_geom(doc_tables[best])
+                        issues += _ff_table_structure_issues(p.name, tid, name, t, geom, widths, tgt_rows)
                 continue
             lost = [x for x in dict.fromkeys(t["labels"]) if not any(x in s for s in sec_texts)]
             issues.append(f"{p.name} 招标格式件表格与原件不一致（{tid} {name}）：原件 L{t['lo']}-L{t['hi']} "
@@ -5088,7 +5450,7 @@ def _find_chapter_heading(master: Document, title: str):
             sname = p.style.name if p.style is not None else ""
         except Exception:
             sname = ""
-        if sname.startswith(("Heading", "标题")) and _chap_match(p.text, title):
+        if sname.startswith(("Heading", "标题")) and _chap_match(para_text_full(p._p), title):
             return p
     return None
 
@@ -5119,19 +5481,26 @@ def _apply_landscape_regions(master: Document, chapter_plan: list, landscape_tit
             j += 1
         head_i = _find_chapter_heading(master, chapter_plan[i][0])
         if head_i is None:
-            print(f"  ⚠️ 横向节「{chapter_plan[i][0]}」未找到章节标题，朝向未应用——"
-                  f"核对节文件标题与目录逐字一致后重新合册")
-            i = j + 1
-            continue
+            die(f"横向节「{chapter_plan[i][0]}」的章节标题在合册正文里定位不到"
+                f"（节文件标题须与目录逐字一致）——已中止合册，未落盘")
         _break_before(head_i._p, landscape=False)  # 结束前一节（竖版）
         if j + 1 < len(chapter_plan):
-            head_next = _find_chapter_heading(master, chapter_plan[j + 1][0])
+            head_next, k_next = None, -1
+            for k in range(j + 1, len(chapter_plan)):
+                h = _find_chapter_heading(master, chapter_plan[k][0])
+                if h is not None:
+                    head_next, k_next = h, k
+                    break
             if head_next is not None:
+                if k_next != j + 1:
+                    print(f"  ⚠️ 横向区段下一章「{chapter_plan[j + 1][0]}」标题未定位，"
+                          f"已按后一章「{chapter_plan[k_next][0]}」闭合")
                 _break_before(head_next._p, landscape=True)  # 结束横向区段
-                i = j + 1
+                i = k_next
                 continue
-            print(f"  ⚠️ 下一章「{chapter_plan[j + 1][0]}」标题未定位，横向区段按到文末处理")
-        # 区段到文末：终节就地转横版（不追加空段——那会多出一张竖版尾页）
+            die(f"横向区段无法闭合：下一章「{chapter_plan[j + 1][0]}」及其后章节标题都定位不到"
+                f"——已中止合册，未落盘（避免后半本书全变横向页）")
+        # 横向区段到文末：终节就地转横版（不追加空段——那会多出一张竖版尾页）
         if final_sectpr is not None:
             tp = final_sectpr.find(qn("w:titlePg"))
             if tp is not None:
@@ -5659,7 +6028,15 @@ def cmd_assemble(args) -> None:
                                 f"放 work/tmp/），写完清掉")
         # 批注迁移 + 打开自动刷新域（目录出真页码）+ 前置整节不编页码（封面/
         # 前置/目录页），正文节页码自 1 重起（2026-11-20 拍板：行业惯例）
+        pre_bodies = set(doc_comments(master))
         n_comments = _merge_comments(master, used_files)
+        _bodies = set(doc_comments(master))
+        _refs = _anchor_ids(master.element.body)
+        _lost = (_bodies - pre_bodies) - _refs   # 刚并进来的批注体，正文却没引用（锚点被洗掉）
+        _dangling = _refs - _bodies              # 正文引用没有批注体
+        if _lost or _dangling:
+            die(f"合册后批注锚点对不上：{len(_lost)} 条批注体没有正文引用、{len(_dangling)} 处引用"
+                f"没有批注体——先修断锚的批注（comment-list 核对）再合册，不落盘")
         _enable_update_fields(master)
         if not _front_section_no_pagenum(master, toc_end, toc_marker):
             _fix_first_page(master)  # 无目录锚点的退化路径：退回 titlePg 方案
@@ -5686,6 +6063,24 @@ def cmd_assemble(args) -> None:
             print(f"  [旧成品] {g}")
         warnings = []
         toc_entries = []
+    if delivered:
+        # 供 toc-pages --backfill-index 重新合册用：把本次 assemble 的参数记下来，
+        # 回填后重出整本时原样重放（编号/目录层级/模板/明文排版/放行名单都不漂）
+        try:
+            opt_dir = work / "tmp"
+            opt_dir.mkdir(parents=True, exist_ok=True)
+            (opt_dir / "assemble-options.json").write_text(json.dumps({
+                "work": str(work), "project": getattr(args, "project", None),
+                "entity": getattr(args, "entity", None), "numbering": numbering,
+                "toc_depth": toc_depth, "flat_outline": bool(getattr(args, "flat_outline", False)),
+                "template": getattr(args, "template", None),
+                "ignore_layout": bool(getattr(args, "ignore_layout", False)),
+                "tender_format": getattr(args, "tender_format", None),
+                "number_figures": bool(getattr(args, "number_figures", False)),
+                "allow_format_change": getattr(args, "allow_format_change", "") or "",
+            }, ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
     # 交付文件行放最后：模型的输出常被 tail 截掉开头，成品路径必须在它每次都会读到的位置
     for n in naming_notes:
         print(f"  [命名] {n}")
@@ -5820,7 +6215,7 @@ def _append_container_heading(master: Document, title: str, num: str, page_break
 def _strip_first_heading(master: Document, title: str) -> None:
     for p in master.paragraphs:
         try:
-            if p.style.name in ("Heading 1", "标题 1") and p.text.strip() == title:
+            if p.style.name in ("Heading 1", "标题 1") and para_text_full(p._p).strip() == title:
                 p._p.getparent().remove(p._p)
                 return
         except Exception:
@@ -6013,7 +6408,7 @@ def _heading_para(master: Document, title: str):
     for p in master.paragraphs:
         try:
             if p.style is not None and p.style.name in ("Heading 1", "标题 1") \
-                    and p.text.strip() == title.strip():
+                    and para_text_full(p._p).strip() == title.strip():
                 return p
         except Exception:
             continue
@@ -6028,7 +6423,7 @@ def _apply_chapter_number(master: Document, title: str, num: str, page_break: bo
         p.paragraph_format.page_break_before = True
     if not num:
         return True
-    _rewrite_para_text(p, num + p.text)
+    _prefix_para_text(p, num)
     return True
 
 
@@ -6091,11 +6486,12 @@ def _restyle_all(master: Document, chapters: list, scheme: str,
             sname = ""
         if sname in ("Heading 1", "标题 1"):
             hit = -1
-            if idx < len(chapters) and _chap_match(p.text, chapters[idx][0]):
+            p_txt = para_text_full(p._p)
+            if idx < len(chapters) and _chap_match(p_txt, chapters[idx][0]):
                 hit = idx
             else:
                 for j in range(idx + 1, len(chapters)):
-                    if _chap_match(p.text, chapters[j][0]):
+                    if _chap_match(p_txt, chapters[j][0]):
                         hit = j
                         break
             if hit >= 0:
@@ -6136,14 +6532,14 @@ def _restyle_all(master: Document, chapters: list, scheme: str,
             lvl = OxmlElement("w:outlineLvl")
             lvl.set(qn("w:val"), "8")  # 0 基：第 9 级=正文级，不进导航窗格/TOC 域
             ppr.append(lvl)
-        if in_front or scheme == "none" or target > 4 or SELF_NUMBERED.match(p.text):
+        if in_front or scheme == "none" or target > 4 or SELF_NUMBERED.match(para_text_full(p._p)):
             continue
         sub_counters[target] = sub_counters.get(target, 0) + 1
         for k in [k for k in sub_counters if k > target]:
             sub_counters[k] = 0
         if scheme == "gov":
             # gov 小标题按公文层级续编（第 depth 层章下的标题取 gov 第 target 层形态）
-            _rewrite_para_text(p, f"{_gov_label(target, sub_counters)}{p.text}")
+            _prefix_para_text(p, _gov_label(target, sub_counters))
             continue
         parts = []
         for k in range(depth + 1, target + 1):
@@ -6151,7 +6547,7 @@ def _restyle_all(master: Document, chapters: list, scheme: str,
             parts.append(str(sub_counters[k]))
         sub = ".".join(parts)
         prefix = arab if (depth == 1 and scheme == "chapter" and arab) else num.strip()
-        _rewrite_para_text(p, f"{prefix}.{sub}{_num_gap(depth)}{p.text}" if sub else f"{prefix}{_num_gap(depth)}{p.text}")
+        _prefix_para_text(p, f"{prefix}.{sub}{_num_gap(depth)}" if sub else f"{prefix}{_num_gap(depth)}")
     return n_lists
 
 
@@ -6370,7 +6766,7 @@ def _page_has_heading(lines: list[str], want: str) -> bool:
 
 
 def _measure_heading_pages(pdf_path: Path, labels: list[str],
-                           restart: bool = False) -> dict[str, int]:
+                           restart: bool = False, meta: dict | None = None) -> dict[str, int]:
     """按渲染 PDF 实测各目录条目标题所在页。restart=整本带页码重起（前置整节
     不编页码、正文自 1 重起）：条目写正文显示页号=物理页号−前置页数（首个
     非目录页即正文首页，显示为 1）；否则写物理页号（封面计 1，旧口径）。
@@ -6379,12 +6775,12 @@ def _measure_heading_pages(pdf_path: Path, labels: list[str],
 
     pdf = pdfium.PdfDocument(str(pdf_path))
     try:
-        return _heading_pages_in(pdf, labels, restart)
+        return _heading_pages_in(pdf, labels, restart, meta)
     finally:
         pdf.close()  # 异常路径也关：Windows 下留着句柄，临时目录清理会失败并盖掉真正的报错
 
 
-def _heading_pages_in(pdf, labels: list[str], restart: bool) -> dict[str, int]:
+def _heading_pages_in(pdf, labels: list[str], restart: bool, meta: dict | None = None) -> dict[str, int]:
     pages_lines: list[list[str]] = []
     has_leader: list[bool] = []
     for i in range(len(pdf)):
@@ -6418,6 +6814,9 @@ def _heading_pages_in(pdf, labels: list[str], restart: bool) -> dict[str, int]:
             if _page_has_heading(pages_lines[i], want):
                 mapping[label] = i + 1 - off
                 break
+    if meta is not None:
+        meta["offset"] = off
+        meta["physical_pages"] = len(pdf)
     return mapping
 
 
@@ -6458,6 +6857,175 @@ def _toc_entry_labels(docx_path: Path) -> list[str]:
         if label and label not in labels:
             labels.append(label)
     return labels
+
+
+_TOC_NUM_PATS = (
+    r"^第[0-9零一二三四五六七八九十百]+[章部篇][\s\u3000]*",
+    r"^[一二三四五六七八九十百]+、[\s\u3000]*",
+    r"^（[一二三四五六七八九十百]+）[\s\u3000]*",
+    r"^[（(][一二三四五六七八九十百]+[)）][\s\u3000]*",
+    r"^\d+(?:\.\d+)*[\s\u3000]+",
+    r"^\d+\.[\s\u3000]+",
+    r"^\d+、[\s\u3000]*",
+    r"^[（(]\d+[)）][\s\u3000]*",
+    r"^[①-⑳][\s\u3000]*",
+)
+
+
+def _strip_title_number(label: str) -> str:
+    """目录条目标签 → 纯标题（去章号/十进制/公文/括号编号前缀）。"""
+    s = str(label or "").strip()
+    for pat in _TOC_NUM_PATS:
+        m = re.match(pat, s)
+        if m:
+            rest = s[m.end():].strip()
+            return rest or s
+    return s
+
+
+def _toc_entry_meta(docx_path: Path) -> list[dict]:
+    """目录条目元信息（文档顺序）：label / 纯标题 title / 层级 level（TOC n 样式，缺则按前缀形态猜）。"""
+    out: list[dict] = []
+    seen: set[str] = set()
+    try:
+        doc = Document(str(docx_path))
+    except Exception:  # noqa: BLE001
+        return out
+    for p in _toc_entries(doc):
+        label = _entry_label(p)
+        if not label or label in seen:
+            continue
+        seen.add(label)
+        lvl = None
+        try:
+            nm = (p.style.name or "").strip() if p.style is not None else ""
+            mm = re.match(r"^(?:TOC|目录)\s*([1-9])$", nm, re.I)
+            if mm:
+                lvl = int(mm.group(1))
+        except Exception:  # noqa: BLE001
+            pass
+        title = _strip_title_number(label)
+        if lvl is None:
+            if re.match(r"^第[0-9零一二三四五六七八九十百]+[章部篇]", label) or \
+                    re.match(r"^[一二三四五六七八九十百]+、", label):
+                lvl = 1
+            else:
+                mm = re.match(r"^(\d+(?:\.\d+)*)[\s\u3000]+", label)
+                lvl = (mm.group(1).count(".") + 1) if mm else 1
+        out.append({"label": label, "title": title, "level": lvl})
+    return out
+
+
+def _pagemap_entries(meta: list[dict], mapping: dict, total_pages: int | None) -> list[dict]:
+    """按文档顺序的 pagemap 条目：纯标题 + 层级 + 起止页（章到下一同级章前）。"""
+    entries: list[dict] = []
+    for m in meta:
+        pg = mapping.get(m["label"])
+        if pg is None:
+            continue
+        entries.append({"title": m["title"], "level": m["level"], "page": int(pg), "label": m["label"]})
+    for i, e in enumerate(entries):
+        end = total_pages if total_pages else e["page"]
+        for nxt in entries[i + 1:]:
+            if nxt["level"] <= e["level"]:
+                end = nxt["page"] - 1 if nxt["page"] > e["page"] else e["page"]
+                break
+        e["end_page"] = max(e["page"], int(end))
+    return entries
+
+
+def _score_aliases(work: Path, entries: list[dict]) -> list[dict]:
+    """评分项名 → 落点节点页码区间（索引表的评分项行写的是评分表里的名字，不是目录标题）：
+    从 analysis/evaluation.md 逐行给 SCORE-01… 编号，按目录「来源标注」找落点节点，再对到
+    pagemap 条目上。解析不到就返回空（不影响按标题直配）。"""
+    ev = Path(work) / "analysis" / "evaluation.md"
+    ol = Path(work) / "outline" / "tender-response-docs.md"
+    if not ev.is_file() or not ol.is_file():
+        return []
+    rows = [r for r in _ff_md_rows(_ff_read(ev)) if r]
+    names: list[str] = []
+    for r in rows:
+        nm = r[0].strip()
+        if not nm or nm in ("评分项", "评分标准") or set(nm) <= set("-: "):
+            continue
+        names.append(nm)
+    src: dict[str, list[str]] = {}
+    section = ""
+    for raw in _ff_read(ol).splitlines():
+        ln = raw.strip()
+        if ln.startswith("## "):
+            section = ln[3:].strip()
+            continue
+        if section == "来源标注" and ln.startswith("- ") and " :: " in ln:
+            node, rest = ln[2:].split(" :: ", 1)
+            for sid in re.findall(r"\bSCORE-\d+\b", rest.upper()):
+                src.setdefault(sid, []).append(node.strip())
+    if not names or not src:
+        return []
+    by_title = {re.sub(r"\s+", "", e.get("title", "")): e for e in entries}
+    out: list[dict] = []
+    for i, nm in enumerate(names, 1):
+        for node in src.get(f"SCORE-{i:02d}", []):
+            e = by_title.get(re.sub(r"\s+", "", node))
+            if e:
+                out.append({"title": nm, "page": e["page"],
+                            "end_page": e.get("end_page", e["page"]),
+                            "level": e.get("level", 1), "label": e.get("label", "")})
+                break
+    return out
+
+
+def _backfill_index_section(sec_path: Path, entries: list[dict]) -> tuple[int, int, list[str]]:
+    """按 pagemap 条目回填索引表节文件的「页码」列（标题匹配取最长词；已正确的不动）。
+    返回 (改了几行, 匹配了几行, 没匹配到标题的行文本)。评论锚点由 _rewrite_cell_text 保留。"""
+    if not sec_path.is_file():
+        die(f"索引表节文件不存在：{sec_path}")
+    doc = Document(str(sec_path))
+    norm = lambda s: re.sub(r"\s+", "", str(s or ""))
+    cand = sorted(((len(norm(e.get("title"))), norm(e.get("title")), e) for e in entries
+                   if len(norm(e.get("title"))) >= 2), key=lambda x: -x[0])
+    changed = matched = 0
+    unmatched: list[str] = []
+    for tbl in doc.tables:
+        if not tbl.rows:
+            continue
+        page_g, hr = None, 0
+        for ri, row in enumerate(tbl.rows[:2], 1):
+            for gi, c in enumerate(row.cells):
+                if "页码" in cell_text_full(c):
+                    page_g, hr = gi, ri
+                    break
+            if page_g is not None:
+                break
+        if page_g is None:
+            continue
+        for row in tbl.rows[hr:]:
+            cells = row.cells
+            if page_g >= len(cells):
+                continue
+            if len(cells) > 1 and len({id(c._tc) for c in cells}) == 1:
+                continue
+            body = norm("".join(cell_text_full(c) for g, c in enumerate(cells) if g != page_g))
+            if not body:
+                continue
+            hit = next(((ln, e) for ln, t, e in cand if t in body), None)
+            if not hit:
+                unmatched.append(body[:20])
+                continue
+            matched += 1
+            st = int(hit[1].get("page") or 0)
+            if not st:
+                continue
+            en = int(hit[1].get("end_page") or st)
+            val = f"P{st}-P{en}" if en != st else f"P{st}"
+            cell = cells[page_g]
+            if cell_text_full(cell).strip() == val:
+                continue
+            _rewrite_cell_text(cell, val)
+            changed += 1
+    if changed:
+        _save_doc(doc, sec_path)
+    return changed, matched, unmatched
 
 
 def _toc_entry_pages(docx_path: Path) -> dict[str, str]:
@@ -6567,6 +7135,114 @@ def _tempdir():
     return tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
 
 
+def _assemble_from_saved(work: Path) -> Path:
+    """按上次 assemble 记下的参数重出整本，返回新成品路径（toc-pages 回填循环用）。"""
+    opt_path = Path(work) / "tmp" / "assemble-options.json"
+    if not opt_path.is_file():
+        die(f"没有 assemble 参数记录（{opt_path.as_posix()}）——先在当前工作区跑一次 assemble"
+            f"（新版会记参数），再跑 toc-pages --backfill-index")
+    try:
+        opt = json.loads(opt_path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        die(f"assemble 参数记录损坏（{exc}）——重跑一次 assemble 再回填")
+    cmd = [sys.executable, "-B", str(Path(__file__).resolve()), "assemble", "--work", str(work)]
+    for key, flag in (("project", "--project"), ("entity", "--entity"),
+                      ("numbering", "--numbering"), ("toc_depth", "--toc-depth"),
+                      ("template", "--template"), ("tender_format", "--tender-format"),
+                      ("allow_format_change", "--allow-format-change")):
+        val = opt.get(key)
+        if val not in (None, "", 0):
+            cmd += [flag, str(val)]
+    for key, flag in (("flat_outline", "--flat-outline"), ("ignore_layout", "--ignore-layout"),
+                      ("number_figures", "--number-figures")):
+        if opt.get(key):
+            cmd.append(flag)
+    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    out = (r.stdout or "") + (r.stderr or "")
+    if r.returncode != 0:
+        die("回填后重新合册失败：" + out.strip()[-800:])
+    m = re.findall(r"^\[交付文件\]\s+(.+)$", out, re.M)
+    if not m:
+        die("回填后重新合册没有回显 [交付文件] 路径：" + out.strip()[-500:])
+    return Path(m[-1].strip())
+
+
+def _write_pagemap(map_path: Path, docx_path: Path, mapping: dict, total_pages: int | None) -> None:
+    """pagemap.json：纯标题 + 层级 + 起止页，严格文档顺序（供索引表回填与人工核对）。"""
+    entries = _pagemap_entries(_toc_entry_meta(docx_path), mapping, total_pages)
+    map_path.parent.mkdir(parents=True, exist_ok=True)
+    map_path.write_text(json.dumps({"total_pages": total_pages, "entries": entries},
+                                   ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"[已导出] {map_path}（纯标题+层级+页码，按文档顺序；评分索引表回填用）")
+
+
+def _backfill_loop(args, docx_path: Path, mapping: dict, total_pages: int | None) -> None:
+    """索引表页码回填闭环：回填节文件 → 按上次 assemble 参数重出整本 → 重测页码 →
+    直到页码区间稳定（最多 --max-rounds 轮）。"""
+    work = Path(args.work) if getattr(args, "work", None) else (
+        docx_path.parent / "work" if (docx_path.parent / "work").is_dir() else Path("work"))
+    sec_arg = Path(str(args.backfill_index))
+    sec = sec_arg if sec_arg.is_file() else work / "body" / f"{sanitize_name(str(args.backfill_index))}.docx"
+    if not sec.is_file():
+        multi = sorted((work / "body").glob(f"*/{sanitize_name(str(args.backfill_index))}.docx"))
+        if len(multi) == 1:
+            sec = multi[0]
+    if not sec.is_file():
+        die(f"索引表节文件不存在：{sec}（--backfill-index 给节名或节文件路径）")
+    entries = _pagemap_entries(_toc_entry_meta(docx_path), mapping, total_pages)
+    match_entries = entries + _score_aliases(work, entries)
+    tmpmap = work / "tmp" / "toc-map-round.json"
+    final_book = docx_path
+    for rnd in range(1, args.max_rounds + 1):
+        changed, matched, unmatched = _backfill_index_section(sec, match_entries)
+        if rnd == 1:
+            extra = (f"；{len(unmatched)} 行没匹配到标题（{'、'.join(unmatched[:3])}…）"
+                     if unmatched else "")
+            print(f"[索引回填] 匹配 {matched} 行{extra}")
+        if not changed:
+            print(f"[索引回填] 页码已稳定（{rnd} 轮）")
+            break
+        print(f"[索引回填] 第 {rnd} 轮改写 {changed} 行 → 重新合册并复测页码")
+        final_book = _assemble_from_saved(work)
+        tmpmap.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [sys.executable, "-B", str(Path(__file__).resolve()), "toc-pages", str(final_book),
+               "--map", str(tmpmap), "--max-rounds", str(args.max_rounds)]
+        if args.soffice:
+            cmd += ["--soffice", str(args.soffice)]
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+        if r.returncode != 0:
+            die("回填后重新测页码失败：" + ((r.stdout or "") + (r.stderr or "")).strip()[-700:])
+        data = json.loads(tmpmap.read_text(encoding="utf-8"))
+        entries = data.get("entries") or []
+        match_entries = entries + _score_aliases(work, entries)
+        total_pages = data.get("total_pages")
+    else:
+        print(f"  ⚠️ 索引回填 {args.max_rounds} 轮仍未稳定——请人工核对索引页码")
+    if getattr(args, "pdf", None):
+        out = Path(args.pdf)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [sys.executable, "-B", str(Path(__file__).resolve()), "toc-pages", str(final_book),
+               "--pdf", str(out)]
+        if args.soffice:
+            cmd += ["--soffice", str(args.soffice)]
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+        if r.returncode != 0:
+            die("回填后导出预览失败：" + ((r.stdout or "") + (r.stderr or "")).strip()[-700:])
+    if getattr(args, "map", None):
+        _write_pagemap(Path(args.map), final_book, _labels_to_mapping(final_book), total_pages)
+
+
+def _labels_to_mapping(docx_path: Path) -> dict:
+    """从写好的目录条目里取 label→页码（回填循环收尾导出 map 用）。"""
+    out = {}
+    for label, pg in _toc_entry_pages(docx_path).items():
+        try:
+            out[label] = int(str(pg).strip())
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def cmd_toc_pages(args) -> None:
     docx_path = Path(args.docx)
     if not docx_path.is_file():
@@ -6597,12 +7273,13 @@ def cmd_toc_pages(args) -> None:
         # 两轮实测一致才算收敛；轮内漂移回显条数；写后复测仍漂移即回滚报警，
         # 不静默输出错页码（真机来回漂三次才收敛，撞 3 轮上限曾无声通过）。
         mapping_prev: dict[str, int] | None = None
+        page_meta: dict = {}
         converged = False
         rounds = 0
         for i in range(args.max_rounds):
             rounds = i + 1
             pdf = _lo_convert(soffice, docx_path, tmp, profile)
-            mapping = _measure_heading_pages(pdf, labels, restart)
+            mapping = _measure_heading_pages(pdf, labels, restart, page_meta)
             if mapping == mapping_prev:
                 converged = True
                 break
@@ -6615,7 +7292,7 @@ def cmd_toc_pages(args) -> None:
                 _rollback(f"自检失败：{failed} 条目录条目制表位无法重写，已回滚到运行前内容")
         if not converged and mapping_prev is not None:
             pdf = _lo_convert(soffice, docx_path, tmp, profile)  # 末轮回填后的写后复测
-            converged = _measure_heading_pages(pdf, labels, restart) == mapping_prev
+            converged = _measure_heading_pages(pdf, labels, restart, page_meta) == mapping_prev
             rounds += 1
         if not converged:
             _rollback(f"页码未收敛（{rounds} 轮实测仍在漂移）——已回滚到运行前内容；"
@@ -6636,31 +7313,32 @@ def cmd_toc_pages(args) -> None:
         not_found = [l for l in labels if l not in mapping_prev]
         if not_found:
             print(f"  ⚠️ {len(not_found)} 条未定位到正文标题（未写页码）：{'、'.join(not_found[:4])}")
+        total_pages = None
         try:
             import pypdfium2 as pdfium
 
             _d = pdfium.PdfDocument(str(pdf))
+            total_pages = len(_d)
+            off = int(page_meta.get("offset") or 0)
+            total_pages = max(1, total_pages - off)   # 显示页总数（正文自 1 起时扣掉前置页）
             print(f"[页数] 整本共 {len(_d)} 页（{docx_path.name}）")
             _d.close()  # 不留给解释器回收（回收时打 Cannot close 噪声）
         except Exception:
             pass
         print(f"[目录页码] 已按渲染实测写入 {len(labels) - len(not_found)}/{len(labels)} 条")
         _xref_audit(docx_path, mapping_prev)
-        if getattr(args, "map", None):
-            map_path = Path(args.map)
-            map_path.parent.mkdir(parents=True, exist_ok=True)
-            ordered = {k: mapping_prev[k] for k in
-                       sorted(mapping_prev, key=lambda x: (mapping_prev[x], x))}
-            map_path.write_text(json.dumps(ordered, ensure_ascii=False, indent=1),
-                                encoding="utf-8")
-            print(f"[已导出] {map_path}（标题→页码映射，评分索引表等页码回填用）")
-        if args.pdf:
+        backfill = getattr(args, "backfill_index", None)
+        if getattr(args, "map", None) and not backfill:
+            _write_pagemap(Path(args.map), docx_path, mapping_prev, total_pages)
+        if args.pdf and not backfill:
             out = Path(args.pdf)
             out.parent.mkdir(parents=True, exist_ok=True)
             _lo_convert(soffice, docx_path, out.parent, profile)
             if out.name != docx_path.stem + ".pdf":
                 (out.parent / (docx_path.stem + ".pdf")).replace(out)
             print(f"[已导出] {out}（预览用；交付 PDF 仍以 Word/WPS 导出为准）")
+    if backfill:
+        _backfill_loop(args, docx_path, mapping_prev, total_pages)
 
 
 # ---------------------------------------------------------------- CLI
@@ -6952,7 +7630,7 @@ def _hdr_cols(hdr) -> dict:
             out["tax"].append(c["g"])
         elif re.search(r"价税合计|含税合计|含税金额", h):
             out["gross"].append(c["g"])
-        elif re.search(r"合价|小计|金额|总价|合计", h):
+        elif re.search(r"合价|小计|金额|总价|合计|价格|价款|报价", h):
             out["amt"].append(c["g"])
     return out
 
@@ -7328,13 +8006,17 @@ def inspect_docx(path, final=False, core_placeholders=True, props=True, label=No
             if _NOTE_ROW_RE.match(first):
                 continue
             got = {}
+            text_amt = False
             for kind in ("qty", "price", "amt", "rate", "tax", "gross"):
                 for g in cols[kind]:
                     cell = _cell_at(row, g)
                     txt = cell["text"] if cell is not None and not cell["cont"] else ""
                     # 「小写：¥ … 大写：人民币…」写在同一格是常见形态，归文字类的大小写核对处理；
                     # 这里按空格看待，不然会误报成「金额读不出来」（真实报价表回放时踩到）
-                    blank = _is_na(txt) or bool(_LOWER_RE.search(txt) or _UPPER_RE.search(txt))
+                    lu = bool(_LOWER_RE.search(txt) or _UPPER_RE.search(txt))
+                    if lu and kind in ("qty", "price", "amt"):
+                        text_amt = True
+                    blank = _is_na(txt) or lu
                     if blank:
                         val = None
                     elif kind == "rate":
@@ -7344,10 +8026,10 @@ def inspect_docx(path, final=False, core_placeholders=True, props=True, label=No
                     got[(kind, g)] = (txt, val, blank, cell["span"] if cell is not None else 1)
             if any(got[(k, g_)][1] is not None for k in ("qty", "price", "amt") for g_ in cols[k]):
                 n_numeric += 1
-            elif first and not _NOTE_ROW_RE.match(first) and all(
+            elif first and not text_amt and not _NOTE_ROW_RE.match(first) and all(
                     got[(k, g_)][2] for k in ("qty", "price", "amt") for g_ in cols[k]):
-                # 有名称、金额格全空（真空白，不含「填了但读不出」）的行：记下来——
-                # 整张表一个数都没有时点名「金额格都空着」
+                # 有名称、金额格全空（真空白，不含「填了但读不出」、也不含小写/大写同格）的行：
+                # 记下来——整张表一个数都没有时点名「金额格都空着」
                 n_named_blank += 1
                 names_blank.append(next((c["text"][:10] for c in row[:3]
                                           if c["text"] and not re.fullmatch(r"[\d.、．()（）]+", c["text"])), first[:10]))
@@ -7428,11 +8110,14 @@ def inspect_docx(path, final=False, core_placeholders=True, props=True, label=No
                 add("amount_gross", "确定", cell_where(ti, ri, g_[0]), "价税合计 ≠ 金额 + 税额",
                     f"{_fm(a[2], _places(a[1]))} + {_fm(t_[2], _places(t_[1]))} = {_fm(a[2] + t_[2], pl)}"
                     f"，表里写的是 {_fm(g_[2], pl)}", f"T{ti}R{ri}C{g_[0] + 1}")
-        if cols["price"] and cols["amt"] and n_named_blank and not n_numeric:
+        if (cols["amt"] or cols["price"]) and n_named_blank and not n_numeric:
             # 真实工作区回放：有项目的分项报价明细表数量、单价、合计金额整列是空的——
             # 「没有一行能验算」说不到点上，这里直接点名一个数都没填
+            col_names = "、".join(x for x in (
+                "数量" if cols["qty"] else "", "单价" if cols["price"] else "",
+                "金额" if cols["amt"] else "") if x)
             add("amount_blank", "确定", f"第 {ti} 张表", "报价表的金额格都空着",
-                f"「{'」「'.join(names_blank[:3])}」等 {n_named_blank} 行的数量、单价、金额一个数都没填")
+                f"「{'」「'.join(names_blank[:3])}」等 {n_named_blank} 行的{col_names}一个数都没填")
         elif (cols["qty"] and cols["price"] and cols["amt"] and n_detail and not n_verified
               and not n_blank_rows):
             scope.setdefault("amount_unverified", 0)
@@ -7965,6 +8650,67 @@ def _book_recon(book: Path, secs: list) -> list[dict]:
     return out
 
 
+def _sect_is_landscape(sectpr) -> bool:
+    sz = sectpr.find(qn("w:pgSz")) if sectpr is not None else None
+    if sz is None:
+        return False
+    try:
+        w, h = int(sz.get(qn("w:w")) or 0), int(sz.get(qn("w:h")) or 0)
+    except (TypeError, ValueError):
+        return False
+    return w > h or (sz.get(qn("w:orient")) or "") == "landscape"
+
+
+def _landscape_audit(book: Path, secs: list) -> list[dict]:
+    """非预期横向页（只读）：整本里出现横向页，但对应节文件不是横向——多半是合册的横向
+    区段没闭合（下一章标题与目录对不上）或整本被人手改过。节文件横向的章进白名单。"""
+    expected = set()
+    for sec in secs:
+        try:
+            if any(_sect_is_landscape(x._sectPr) for x in Document(str(sec)).sections):
+                expected.add(_title_key(Path(sec).stem))
+        except Exception:  # noqa: BLE001
+            continue
+    out: list[dict] = []
+    try:
+        doc = Document(str(book))
+    except Exception:  # noqa: BLE001
+        return out
+    cur = ""
+    body = doc.element.body
+    for el in body.iterchildren():
+        if el.tag == qn("w:p"):
+            try:
+                from docx.text.paragraph import Paragraph
+
+                ptxt = para_text_full(el).strip()
+                if ptxt:
+                    sname = (Paragraph(el, doc).style.name or "") if Paragraph(el, doc).style is not None else ""
+                    if sname in ("Heading 1", "标题 1"):
+                        cur = ptxt
+            except Exception:  # noqa: BLE001
+                pass
+            sp = el.find(qn("w:pPr") + "/" + qn("w:sectPr"))
+            if sp is not None and _sect_is_landscape(sp):
+                key = _title_key(cur)
+                if key and key not in expected:
+                    out.append(_new_finding(
+                        "landscape_unexpected", "确定", book.stem, f"「{cur[:24]}」章",
+                        "非预期横向页",
+                        "整本这里是横向页，但节文件不是横向——横向区段没闭合（下一章标题与目录"
+                        "不逐字一致）或整本被手工改过；重新合册，不要手改整本"))
+        elif el.tag == qn("w:sectPr"):
+            if _sect_is_landscape(el):
+                key = _title_key(cur)
+                if key and key not in expected:
+                    out.append(_new_finding(
+                        "landscape_unexpected", "确定", book.stem, f"「{cur[:24]}」章",
+                        "非预期横向页",
+                        "整本文末是横向页，但对应节文件不是横向——横向区段没闭合或整本被手工改过；"
+                        "重新合册，不要手改整本"))
+    return out
+
+
 def inspect_work(work, scope=None) -> list[dict]:
     """整套工作区的只读检查：每册整本的文档检查 + 整本与节文件的对账。只读。"""
     work = Path(work)
@@ -8005,6 +8751,7 @@ def inspect_work(work, scope=None) -> list[dict]:
             skip = set()
         fs = inspect_docx(book, totals=totals, scope=scope, skip_titles=skip or None)
         fs += _book_recon(book, secs)
+        fs += _landscape_audit(book, secs)
         findings += fs
     scope["totals"] = len(totals)
     findings += _cross_totals(totals, len(books) > 1)
@@ -8052,7 +8799,7 @@ def _scope_text(scope: dict) -> str:
         parts.append(f"总价前后一致（{scope['totals']} 处）")
     parts.append(f"图片 {scope.get('images', 0)} 张（拉伸、超宽、损坏、分辨率）")
     parts.append("文字（内部对账编号、占位写法、域报错、行距、修订痕迹、标题挂列表编号、字体混用）")
-    parts.append("版面（目录页码制表位越界、表格内行距、长表跨页保护）")
+    parts.append("版面（目录页码制表位越界、表格内行距、长表跨页保护、非预期横向页）")
     if scope.get("font_skipped"):
         parts.append(f"字体混用（格式件节 {scope['font_skipped']} 个未查——招标原件自带的字体）")
     parts.append("文档属性")
@@ -11544,8 +12291,9 @@ def main() -> None:
     sp = sub.add_parser("revise", help="定向修订（直接生效，无修订标记）")
     sp.add_argument("path")
     sp.add_argument("--para", type=_para_no, help="段落号 P#（也接受 3）")
-    sp.add_argument("--cell", help="表格格 T1R2C3；配 insert_after 在该格所在行后插空行（克隆网格，格式件空行不够时增行用）")
-    sp.add_argument("--mode", choices=["replace", "insert_after", "delete"], default="replace")
+    sp.add_argument("--cell", help="表格格 T1R2C3；配 insert_after 插空行（克隆网格）、delete_row 删整行、"
+                                   "unmerge 解整表竖向合并（参考格式用）；竖向合并延续位写入会被拦下，改写承载格")
+    sp.add_argument("--mode", choices=["replace", "insert_after", "delete", "delete_row", "unmerge"], default="replace")
     sp.add_argument("--find", help="replace：要替换的旧文本")
     sp.add_argument("--text", default="")
     sp.add_argument("--style", choices=["cover-title", "cover-sub"], help="insert_after 版式")
@@ -11594,6 +12342,8 @@ def main() -> None:
     sp.add_argument("target")
     sp.add_argument("--lines", help="行号区间 L120-L260（缺省整文件）")
     sp.add_argument("--parse", help="源文件解析目录（缺省 work/parse/<源文件名>）")
+    sp.add_argument("--no-merge-title", action="store_true",
+                    help="不合并重复标题（缺省：源区间首段与节标题同名时跳过，不重复拷入）")
     sp.set_defaults(func=cmd_copy_from)
 
     sp = sub.add_parser("diagram", help="真图 PNG：甘特/分层/矩阵/数据/泳道（matplotlib）与流程"
@@ -11622,7 +12372,12 @@ def main() -> None:
     sp.add_argument("docx", help="整本 Word 文档——工作目录根目录下的成品（投标文件-<项目>-<公司>.docx）")
     sp.add_argument("--pdf", default=None, help="顺带导出预览 PDF 到该路径（可选）")
     sp.add_argument("--map", default=None,
-                    help="导出「标题→页码」JSON 映射（评分索引表等页码回填用）")
+                    help="导出「标题→页码」JSON 映射（纯标题+层级+起止页，文档顺序；评分索引表回填用）")
+    sp.add_argument("--backfill-index", default=None, metavar="节名或节文件",
+                    help="按实测页码回填该索引表节文件（如 评审索引表）：回填→重新合册→复测，"
+                         "直到页码稳定（需有上次 assemble 的参数记录）")
+    sp.add_argument("--work", default=None,
+                    help="工作目录（--backfill-index 用；缺省取整本同级的 work/）")
     sp.add_argument("--max-rounds", type=_positive_int, default=5,
                     help="页码收敛上限（实测→回填→复测的闭环轮数；未收敛回滚报警不静默）")
     sp.add_argument("--soffice", default=None,

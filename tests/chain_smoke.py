@@ -288,11 +288,14 @@ def main() -> int:
     # ---- C13 目录页码实测（LibreOffice；缺了优雅跳过——本机有则断言实测页码）----
     map_path = WORK / "toc-map.json"
     code, out = tk("toc-pages", book, "--map", map_path) if book is not None else (1, "无整本")
-    entries = json.loads(map_path.read_text(encoding="utf-8")) if map_path.is_file() else {}
+    data = json.loads(map_path.read_text(encoding="utf-8")) if map_path.is_file() else {}
+    entries = data.get("entries") or [] if isinstance(data, dict) else []
     if entries:
-        ok = all(isinstance(v, int) and v >= 1 for v in entries.values())
-        check("C13 目录页码实测落图（标题→页码映射全为正整数）", ok and len(entries) >= 2,
-              str(dict(list(entries.items())[:4])))
+        ok = all(isinstance(e.get("page"), int) and e["page"] >= 1 and e.get("title") for e in entries)
+        check("C13 目录页码实测落图（pagemap：纯标题+层级+正整数页码，文档顺序）",
+              ok and len(entries) >= 2 and isinstance(data.get("total_pages"), int)
+              and all("第" not in e["title"][:1] for e in entries),
+              str(entries[:2]))
     else:
         check("C13 目录页码实测（缺 LibreOffice 记失败不跳过）", False, f"exit={code} out={out[:200]}")
 
@@ -983,6 +986,45 @@ def main() -> int:
           not cwmod.digit_seq_hit("30天", ["30个工作日内完成"]))
     check("C32d 5人 vs 5名 命中（同义量词归一到人）；纯文字不命中",
           cwmod.digit_seq_hit("5人", ["配置5名工程师"]) and not cwmod.digit_seq_hit("质量优良", ["质量良好"]))
+
+    # ---- C33 落点解析与报价表识别（2026-12-30 豆包工作真机：DQ 挂在评分章下的叶子被
+    # _foreign_ancestor 过滤成「没有节文件」假红灯；「价格（不含税）」表头认不出报价表）----
+    sk33 = fx.seed_scoring(WORK / "w-dq-under-score")
+    kw33, kb33 = sk33["work"], sk33["base"]
+    ks33 = fx.build_scoring_sections(kb33, sk33, fill_index=True)
+    dq33 = kw33 / "analysis" / "disqualification.md"
+    lines33 = dq33.read_text(encoding="utf-8").splitlines()
+    pos33 = next(i for i, ln in enumerate(lines33) if ln.startswith("| 成交后无正当理由拒签合同 |"))
+    lines33.insert(pos33 + 1, "| 直接复制采购文件要求作为服务方案 | 服务方案照抄采购文件 | 响应文件无效 | 同文件 第一章 | 必交件齐全 | 自动 |")
+    dq33.write_text("\n".join(lines33) + "\n", encoding="utf-8")
+    ol33 = kw33 / "outline" / "tender-response-docs.md"
+    ol33.write_text(ol33.read_text(encoding="utf-8").replace(
+        "- 数据加密处理 :: SCORE-02", "- 数据加密处理 :: SCORE-02, DQ-10", 1), encoding="utf-8")
+    c33s, o33s = tk("create", str(ks33["数据加密处理"]), "--title", "数据加密处理", "--replace",
+                    "--body", body("c33-sec", [{"text": LONG_TEXT}, {"text": LONG_TEXT}]))
+    assert c33s == 0, o33s
+    # 报价一览表换成格式四 4.1 的形态：表头「价格（不含税）」，价格空着
+    q33 = ks33["报价一览表"]
+    c33, o33 = tk("create", str(q33), "--title", "报价一览表", "--replace", "--body",
+                  body("c33-quote", [{"type": "table",
+                                      "header": ["序号", "服务项目", "价格（不含税）", "税率", "付款方式", "备注"],
+                                      "rows": [["1", "管理创新与改善平台信创化项目费用", "", "", "按采购文件第三章约定执行", ""],
+                                               ["总金额合计", "", "", "", "", ""]]}]))
+    assert c33 == 0, o33
+    js33 = WORK / "c33-result.json"
+    code33, out33 = cw("--work", kw33, "--old-names", "旧公司名", "--json", js33)
+    pre33 = (json.loads(js33.read_text(encoding="utf-8")) if js33.is_file() else {}).get("preflight") or {}
+    det33 = {d["cid"]: d for d in pre33.get("details") or []}
+    d10 = det33.get("DQ-10") or {}
+    d05 = det33.get("DQ-05") or {}
+    check("C33a DQ 挂在评分章下的叶子：按挂载节点取到节文件，不报「没有节文件」假红灯",
+          d10.get("state") == "passed" and "数据加密处理" in (d10.get("files") or [])
+          and not any("必交件在目录里有节点但没有节文件" in r for r in pre33.get("red") or []),
+          str(d10)[:300])
+    check("C33b 表头「价格（不含税）」：认得出报价表并按空白金额格报红灯（不再读不出）",
+          d05.get("state") == "red" and "没认出报价表" not in (d05.get("detail") or "")
+          and ("空着" in (d05.get("detail") or "") or "金额格" in (d05.get("detail") or "")),
+          str(d05)[:300])
 
     print(f"\n=== chain_smoke：PASS {len(PASS)} / FAIL {len(FAIL)}（工作区 {WORK}）===")
     for f in FAIL:
