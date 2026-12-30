@@ -48,6 +48,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chain_fixture as fx  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tender-writing" / "scripts"))
+import check_writing as cwmod  # noqa: E402  （纯函数单测：承诺数字+单位匹配）
 TK = [sys.executable, "-B", str(ROOT / "tender-docx" / "scripts" / "docx_toolkit.py")]
 CW = [sys.executable, "-B", str(ROOT / "tender-writing" / "scripts" / "check_writing.py")]
 BR = [sys.executable, "-B", str(ROOT / "tender-review" / "scripts" / "build_review.py")]
@@ -747,10 +749,17 @@ def main() -> int:
           and "[校验未通过] 共 1 处问题（其中递交前自检红灯 1 处）" in out
           and "[G6 指令] 递交前自检有 1 处红灯" in out
           and out.find("〔递交前自检〕") < out.find("⚠️"), out[-900:])
-    check("C26b 人工核对清单：文件内人工与递交动作的条款原样列出（盖章、密封两条都在，无关的不列）",
-          "- 废标条款 06「未按规定格式、内容和要求编制」——人工核对（文件内）：响应文件未按格式件填写、签字、盖章；后果：响应文件无效" in out
-          and "- 废标条款 07「未按规定密封、签署、盖章」——人工核对（递交时）：密封、签章不合要求；后果：采购人拒收" in out
-          and "废标条款 08「逾期送达」——人工核对（递交时）" in out and "废标条款 09" not in out, out[:1200])
+    check("C26b 人工核对清单压成摘要（文件内/递交时分计数，不逐条平铺；完整清单在 JSON 与页面；无关的不列）",
+          "📋 人工核对 3 项（文件内 1／递交时 2）——完整清单见评审页面「缺件与拍板清单」" in out
+          and "- 废标条款 06「未按规定格式、内容和要求编制」" not in out
+          and "- 废标条款 07「未按规定密封、签署、盖章」" not in out
+          and "废标条款 09" not in out
+          and any("未按规定格式、内容和要求编制" in m for m in pre.get("manual") or [])
+          and any("密封、签署、盖章" in m for m in pre.get("manual") or []), out[:1200])
+    check("C26b2 必交材料缺口单独列一行 + 收尾照抄行带材料清单（缺任一响应无效）",
+          "📦 必交材料缺口（缺任一响应无效）：营业执照复印件" in out
+          and "[收尾汇报·材料缺口] 必交材料缺 1 类：营业执照复印件——缺任一响应无效，逐项向用户点名" in out
+          and pre.get("materials") == ["营业执照复印件"], out[:1200])
     check("C26c 格式件空格提示（其他资信资料拷了原件没填，坐标可直接 revise）",
           "⚠️ 〔递交前自检·格式件空格〕其他资信资料：原件里留空、成品里还空着 2 格（T1R1C2、T1R2C3）" in out,
           out[:1200])
@@ -870,6 +879,110 @@ def main() -> int:
           code == 0 and "落点形态=" not in t27 and "本节对应的评分要点" not in t27
           and "评分项「" not in t27 and "废标条款（触犯即出局）" not in t27
           and "MAND/TPL/REQ/SCORE 内部编号（要求" in t27 and "/DQ 内部编号" not in t27, t27[:400])
+
+    # ---- C28 自检按节类型分流（2026-12-30 豆包工作真机：8 个 846–1919 字的方案节只因挂着「待补」
+    # 批注就被判「未提交针对性方案」红灯，批注改成「请落实」灯就灭了；473 字的授权委托书格式件
+    # 也被判「没有扫描件」红灯。现在：方案正文看字数、格式件看是否空壳、证据件才要扫描件）----
+    sk = fx.seed_scoring(WORK / "w-selftest-kind")
+    kw2, kb2 = sk["work"], sk["base"]
+    ks = fx.build_scoring_sections(kb2, sk, fill_index=True)
+    dqf2 = kw2 / "analysis" / "disqualification.md"
+    dq2_text = dqf2.read_text(encoding="utf-8")
+    anchor = "| 成交后无正当理由拒签合同 | 成交供应商拒签 | 取消成交资格 | 招标文件.docx 第五章（L58） | — | 无关 |"
+    dqf2.write_text(dq2_text.replace(
+        anchor, anchor + "\n"
+        "| 未提交针对性方案 | 未提交与本项目有针对性的详尽方案 | 响应文件无效 | 同文件 第一章 | 必交件齐全 | 自动 |\n"
+        "| 缺少授权委托书 | 未提交法定代表人授权委托书 | 响应文件无效 | 同文件 第一章 | 必交件齐全 | 自动 |",
+        1), encoding="utf-8")
+    ol2 = kw2 / "outline" / "tender-response-docs.md"
+    ot = ol2.read_text(encoding="utf-8")
+    for old_s, new_s in (
+            ("- 售后服务方案 :: SCORE-03", "- 售后服务方案 :: SCORE-03, DQ-10"),
+            ("- 服务响应时效 :: SCORE-03", "- 服务响应时效 :: SCORE-03, DQ-10"),
+            ("- 现场支持安排 :: SCORE-03", "- 现场支持安排 :: SCORE-03, DQ-10"),
+            ("- 授权委托书 :: TPL-03, DQ-06", "- 授权委托书 :: TPL-03, DQ-06, DQ-11")):
+        ot = ot.replace(old_s, new_s)
+    ol2.write_text(ot, encoding="utf-8")
+    for name in ("服务响应时效", "现场支持安排"):
+        c, o = tk("create", str(ks[name]), "--title", name, "--body",
+                  body(f"c28-{name}", [{"text": LONG_TEXT}, {"text": LONG_TEXT}]), "--replace")
+        assert c == 0, o
+        c, o = tk("comment", str(ks[name]), "--para", "P2", "--text", "待补：现有系统数据量待确认")
+        assert c == 0, o
+    c, o = tk("revise", str(ks["授权委托书"]), "--para", "P1", "--mode", "insert_after",
+              "--text", LONG_TEXT + LONG_TEXT)
+    assert c == 0, o
+    c, o = tk("comment", str(ks["授权委托书"]), "--para", "P2", "--text", "待补：授权代表姓名与职务")
+    assert c == 0, o
+    # 评分索引表的格式件空格等无关提示不影响；只取全局结果看自检
+    js28 = WORK / "c28-result.json"
+    code28, out28 = cw("--work", kw2, "--old-names", "旧公司名", "--json", js28)
+    pre28 = (json.loads(js28.read_text(encoding="utf-8")) if js28.is_file() else {}).get("preflight") or {}
+    det28 = {d["cid"]: d for d in pre28.get("details") or []}
+    d7, d8 = det28.get("DQ-10") or {}, det28.get("DQ-11") or {}
+    check("C28a 方案节写满 200 字以上：挂着「待补」批注也通过（不再因批注措辞判未提交方案）",
+          d7.get("state") == "passed" and "有正文" in (d7.get("detail") or "")
+          and set(d7.get("files") or []) >= {"服务响应时效", "现场支持安排"}, str(d7)[:300])
+    check("C28b 容器与叶子都挂 DQ-10：落点节去重（同一节在通过明细里只出现一次）",
+          (d7.get("detail") or "").count("「服务响应时效」") == 1
+          and (d7.get("detail") or "").count("「现场支持安排」") == 1, d7.get("detail", "")[:200])
+    check("C28c 格式件节（授权委托书）正文 200 字以上 + 待补批注：读不出（字段待填，人工核对），不判红灯",
+          d8.get("state") == "unreadable" and "是格式件" in (d8.get("detail") or "")
+          and "字段还没填" in (d8.get("detail") or "")
+          and not any("缺少授权委托书" in r for r in pre28.get("red") or []), str(d8)[:300])
+    check("C28d 证据件壳（营业执照复印件）仍红灯，材料缺口只收证据件/空壳格式件",
+          any("营业执照复印件" in r and "没料的壳" in r for r in pre28.get("red") or [])
+          and pre28.get("materials") == ["营业执照复印件"], str(pre28.get("materials")))
+    check("C28e preflight JSON 带结构化 details（页面与自检同源，不靠解析字符串）",
+          any(d.get("cid") == "DQ-04" and d.get("state") == "red" and d.get("red_files") == ["营业执照复印件"]
+              for d in pre28.get("details") or []), str(pre28.get("details"))[:300])
+
+    # ---- C29 缺件与拍板清单（进度页把批注/承诺/自检红灯/人工核对汇成一张表）----
+    _sh.copy(js28, kw2 / "review" / "check-result.json")
+    code29, out29 = _run(BR, "--work", kw2, "--pages", "all")
+    pg29 = (kw2 / "review" / "写作进度.html").read_text(encoding="utf-8") if code29 == 0 else ""
+    m29 = re.search(r'<script type="application/json" id="progress-data">(.*?)</script>', pg29, re.S)
+    pd29 = json.loads(m29.group(1)) if m29 else {}
+    t29 = pd29.get("todo_items") or []
+    sm29 = pd29.get("todo_summary") or {}
+    check("C29a 进度页缺件与拍板清单：红灯/丢分/待确认/人工核对四组都在，旧批注表标题已换成新标题",
+          code29 == 0 and "二、缺件与拍板清单" in pg29
+          and sm29.get("red") == 1 and sm29.get("score") == 1 and sm29.get("manual") == 3
+          and sm29.get("confirm", 0) >= 2, f"{out29[-300:]} | {sm29}")
+    check("C29b 红灯项挂在证据件节（营业执照复印件），丢分项挂在证据件评分节（企业资质证书 10 分）",
+          any(i["level"] == "red" and i["section"] == "营业执照复印件" and "废标级" in i["impact"]
+              for i in t29)
+          and any(i["level"] == "score" and i["section"] == "企业资质证书"
+                  and "10 分" in i["impact"] and "企业资质" in i["impact"] for i in t29), str(t29)[:400])
+    check("C29c 格式件字段待填的批注落到待确认组（不是红灯），承诺待补与人工核对也在表里",
+          any(i["level"] == "confirm" and i["section"] == "授权委托书" for i in t29)
+          and not any(i["level"] == "red" and i["section"] == "授权委托书" for i in t29)
+          and (not (pd29.get("promises") or []) or any(i["section"] == "承诺清单" for i in t29))
+          and sum(1 for i in t29 if i["level"] == "manual") == 3, str(t29)[:400])
+
+    # ---- C30 --outline 前置区提示（目录前的节点不占章号、不进目录）----
+    ot_backup = ol2.read_text(encoding="utf-8")
+    ol2.write_text(ot_backup.replace("- 封面\n- 目录", "- 封面\n- 评分索引表\n- 目录", 1)
+                   if "- 封面\n- 目录" in ot_backup else ot_backup.replace("- 目录", "- 前置说明\n- 目录", 1),
+                   encoding="utf-8")
+    code30, out30 = cw("--work", kw2, "--outline")
+    ol2.write_text(ot_backup, encoding="utf-8")
+    check("C30 --outline 对目录前的节点提示前置区约定（不占章号、不进目录、不编页码）",
+          "排在目录前：前置区不占章号、不进目录、不编页码" in out30, out30[-500:])
+
+    # ---- C31 单节自查带进度行（还剩几节）----
+    code31, out31 = cw("--work", kw2, "--section", str(ks["服务响应时效"]))
+    check("C31 单节自查回显进度行：已写 N/M 节，剩 K 节",
+          re.search(r"〔进度〕已写 \d+/\d+ 节，剩 \d+ 节", out31) is not None, out31[-300:])
+
+    # ---- C32 承诺值按「数字+单位」匹配（单数字也认；单位不同/工作日不放过）----
+    check("C32a 单数字+单位：3个月 vs 正文 3 个月 = 命中",
+          cwmod.digit_seq_hit("3个月", ["本项目3个月内上线试运行"]))
+    check("C32b 单位不同（3年 vs 3个月）不命中", not cwmod.digit_seq_hit("3年", ["本项目3个月内上线试运行"]))
+    check("C32c 30天 vs 30个工作日 不命中（工作日是更强的单位）",
+          not cwmod.digit_seq_hit("30天", ["30个工作日内完成"]))
+    check("C32d 5人 vs 5名 命中（同义量词归一到人）；纯文字不命中",
+          cwmod.digit_seq_hit("5人", ["配置5名工程师"]) and not cwmod.digit_seq_hit("质量优良", ["质量良好"]))
 
     print(f"\n=== chain_smoke：PASS {len(PASS)} / FAIL {len(FAIL)}（工作区 {WORK}）===")
     for f in FAIL:

@@ -163,24 +163,48 @@ def norm(s: str) -> str:
     return re.sub(r"\s+", "", s or "")
 
 
+_UNIT_SYN = {"个月": "月", "小时": "时", "日": "天", "名": "人"}
+_UNIT_TEXT = {"天": "天|日", "月": "月", "时": "时|小时", "人": "人|名",
+              "年": "年", "周": "周", "%": "%", "份": "份", "次": "次", "工作日": "工作日"}
+
+
+def _unit_pairs(value: str) -> list[tuple[str, str]]:
+    """承诺值里的「数字+单位」对（个月/小时/日/名 归一，工作日单独保留）。"""
+    out = []
+    for m in re.finditer(r"(\d+(?:\.\d+)?)(个月|工作日|小时|天|日|月|年|周|%|人|名|份|次)", value):
+        d, u = m.group(1), m.group(2)
+        out.append((d, "工作日" if u == "工作日" else _UNIT_SYN.get(u, u)))
+    return out
+
+
 def digit_seq_hit(value: str, texts: list[str]) -> bool:
-    """承诺比对宽松复核：数字序列按原顺序出现在任一正文里，且值中紧随数字的
-    量词在正文同一处近旁出现（「30分钟」不放过正文「30天」——数字同、量词异
-    是真差异；量词含 %，「100%」同样不放过正文「100本」）。单数字值（1名/5人）
-    信号太弱不做宽松放行，纯文字值不算命中——真漏写不能被洗成黄色提醒
-    （真机教训：8 条写法差异告警里混着真实漏写）。"""
+    """承诺比对：数字序列按原顺序出现在任一正文里，且「数字+单位」对得上（「30 天」不放过
+    正文「30 个工作日」——单位异是真差异；「个月/月」「小时/时」「日/天」「名/人」同义归
+    一）。单数字值也走这条（「3 个月」「5 人」）；没有单位的纯数字仍要求两位以上，纯文字值
+    不算命中——真漏写不能被洗掉。2026-12-30 复盘：逐字比对逼得模型改清单去迁就正文，
+    改为数字+单位默认匹配。"""
     runs = re.findall(r"\d+(?:\.\d+)?", value)
-    if not runs or sum(len(d) for d in runs) < 2:
+    if not runs:
         return False
-    pairs = [(m.group(1), m.group(2)) for m in
-             re.finditer(r"(\d+(?:\.\d+)?)([\u4e00-\u9fff%]{1,2})", value)]
+    pairs = _unit_pairs(value)
+    strong_num = sum(len(d) for d in runs) >= 2
+    if not pairs and not strong_num:
+        return False
     for t in texts:
         tseq = re.findall(r"\d+(?:\.\d+)?", t)
         it = iter(tseq)
         if not all(any(d == x for x in it) for d in runs):
             continue
-        if all(re.search(re.escape(d) + r"[^\d]{0,4}" + re.escape(u), t)
-               for d, u in pairs):
+        if pairs:
+            ok = True
+            for d, u in pairs:
+                alts = _UNIT_TEXT.get(u, re.escape(u))
+                if not re.search(re.escape(d) + r"(?:个)?(?:" + alts + r")", t):
+                    ok = False
+                    break
+            if ok:
+                return True
+        elif strong_num:
             return True
     return False
 
@@ -355,17 +379,64 @@ def _user_length_range(rules: list[tuple[str, str]]) -> tuple[int, int] | None:
     return None
 
 
-def _guide_modes(work: Path) -> dict[str, str]:
-    """写作指引 → {节名: 模式}（缺文件或没有「模式」列表头返回空表——阴性口径）。"""
+def _guide_rows(work: Path) -> dict[str, dict]:
+    """写作指引 → {sanitize_name(节名): {mode, note}}（缺文件或没有「模式」列表头返回空表——阴性口径）。
+    模式定节类型（格式件／方案正文），缺口/备注列认物理附件（扫描件页）——自检按类型分流用。"""
     rows = table_rows(_read(work / "body" / "写作指引.md"))
     if not rows or not any("模式" in c for c in rows[0]):
         return {}
-    out: dict[str, str] = {}
+    header = [c.strip() for c in rows[0]]
+    mi = next((i for i, c in enumerate(header) if "模式" in c), None)
+    ni = next((i for i, c in enumerate(header) if "缺口" in c or "备注" in c), None)
+    out: dict[str, dict] = {}
     for r in rows[1:]:
-        r = (r + [""] * 2)[:2]
-        if r[0].strip():
-            out[r[0].strip()] = r[1].strip()
+        key = (r[0] or "").strip() if r else ""
+        if not key:
+            continue
+        out[sanitize_name(key)] = {
+            "mode": (r[mi] or "").strip() if mi is not None and mi < len(r) else "",
+            "note": (r[ni] or "").strip() if ni is not None and ni < len(r) else "",
+        }
     return out
+
+
+def _guide_modes(work: Path) -> dict[str, str]:
+    """写作指引 → {节名: 模式}（缺文件或没有「模式」列表头返回空表——阴性口径）。"""
+    return {k: v["mode"] for k, v in _guide_rows(work).items()}
+
+
+def _tpl_leaf_names(work: Path) -> set[str]:
+    """挂了模板编号的叶子节名（sanitize_name 后）——格式件节与 format_fidelity 同口径：
+    只认目录「来源标注」里的 TPL，登记表里查得到。"""
+    outline = _read(work / "outline" / "tender-response-docs.md")
+    registry = ff_tpl_registry(work)
+    if not outline or not registry:
+        return set()
+    return {sanitize_name(title) for _, title, ids in ff_outline_tpl(outline)
+            if any(i in registry for i in ids)}
+
+
+def _section_kind(work: Path, name: str, tpl_leaves: set[str] | None = None) -> str:
+    """节类型：form（格式件／模板）／narrative（方案正文）／evidence（物理附件扫描页）／unknown。
+
+    优先级 form > narrative > evidence > unknown：
+    - 「主要人员简历与资质」这种推理撰写 + 物理附件提示按 narrative 走——缺证书扫描件是
+      评分证据件的事，不在「未提交针对性方案」这类必交件自检里误红；
+    - 模式是「—」且缺口/备注写物理附件/扫描件/复印件/贴入的才是 evidence（营业执照这类壳节）。
+    """
+    key = sanitize_name(name)
+    tpl = tpl_leaves if tpl_leaves is not None else _tpl_leaf_names(work)
+    if key in {sanitize_name(t) for t in tpl}:
+        return "form"
+    g = _guide_rows(work).get(key, {})
+    mode, note = g.get("mode", ""), g.get("note", "")
+    if "格式" in mode or "模板" in mode:
+        return "form"
+    if "推理" in mode or "正文" in mode:
+        return "narrative"
+    if re.search(r"物理附件|扫描件|复印件|贴入", note):
+        return "evidence"
+    return "unknown"
 
 
 def _check_user_length(work: Path, rules: list[tuple[str, str]],
@@ -1057,6 +1128,20 @@ def check_outline(work: Path) -> tuple[list[str], list[str]]:
                           "不要为消警告硬挂来源或改交付形态（如封面样例是图片却改成"
                           "「模板或附件填充」）——未引用本身不是错误，处置理由要经得起"
                           "原文核对")
+    # 前置区约定显式化（F5 拍板：由 agent 权衡，不加引擎特例）：目录前的节点不占章号、
+    # 不进目录，也不编页码——排错了要等合册看见目录缺条目才发现
+    try:
+        for vol in parse_outline(outline_path.read_text(encoding="utf-8")):
+            for top in build_tree(vol["nodes"]):
+                if top["text"] == "目录":
+                    break
+                if top["text"] == "封面":
+                    continue
+                warnings.append(f"「{top['text']}」排在目录前：前置区不占章号、不进目录、不编页码；"
+                                f"要它进目录/占章号就移到目录后（招标给了格式顺序的按招标，"
+                                f"两可时由你权衡）")
+    except Exception:  # noqa: BLE001
+        pass
     return issues, warnings
 
 
@@ -1277,6 +1362,30 @@ def check_section(work: Path, section: Path, allow: set[str] | None = None) -> t
 
 # ---------------------------------------------------------------- 全局
 
+def _section_progress(work: Path) -> str | None:
+    """单节自查回显的一行进度：已写 N/M 节、剩 K 节——长任务里模型每节自查都能读到
+    「还剩什么」，不用用户靠「继续」试探（2026-12-30 复盘「用户侧确定性」）。"""
+    try:
+        nodes = [n for n in _outline_nodes(work) if not n["children"]
+                 and n["text"] not in ("封面", "目录")]
+    except Exception:  # noqa: BLE001
+        return None
+    if not nodes:
+        return None
+    multi = len({n["vol"] for n in nodes}) > 1
+    done = 0
+    pending: list[str] = []
+    for d in nodes:
+        p = work / "body" / (sanitize_name(d["vol"]) if multi else "") / f"{sanitize_name(d['text'])}.docx"
+        if p.is_file():
+            done += 1
+        else:
+            pending.append(d["text"])
+    left = len(nodes) - done
+    tail = f"（下一节：{pending[0]}）" if pending else ""
+    return f"〔进度〕已写 {done}/{len(nodes)} 节，剩 {left} 节{tail}"
+
+
 def _section_files(work: Path) -> list[Path]:
     """参与校验的节文件（单册在 body/ 根、多册在 body/<册名>/）。
     ~$节.docx / .~节.docx 是 Word/WPS 打开节文件时落的占用锁文件（隐藏）：不是 zip，
@@ -1357,7 +1466,9 @@ def _landing_sections(work: Path, nodes: list[dict], cid: str) -> list[Path]:
     out: list[Path] = []
     for d in (d for c in chapters for d in _subtree(c) if not d["children"]):
         p = work / "body" / (sanitize_name(d["vol"]) if multi else "") / f"{sanitize_name(d['text'])}.docx"
-        if p.is_file():
+        if p.is_file() and p not in out:
+            # 保序去重：容器和它的叶子都挂同一个编号时（真机：公司资格证明文件 + 营业执照
+            # 都标 DQ-22），子树会把同一节收两遍，红灯里同一个材料名重复出现
             out.append(p)
     return out
 
@@ -1758,25 +1869,59 @@ def _check_quote_blanks(files: list, ctx: dict) -> tuple[str, list[str]]:
 
 
 def _check_required(files: list, ctx: dict) -> tuple[str, list[str]]:
-    """必交件齐全：落点节的贴入位还在＝红灯；没有扫描件、节内批注写着缺料＝红灯；
-    既无图又没字的复印件节＝读不出；贴了图或有正文＝通过。"""
+    """必交件齐全：按节类型分流——证据件节要求扫描件；格式件/方案节按正文判，批注只作提示。
+
+    改前只看「没图 + 批注含缺料/待补」：方案节写满 800–1900 字、只因事实缺口挂着「待补」
+    批注就被判「未提交针对性方案」红灯，把批注改成「请落实」灯就灭了——校验可被措辞洗白
+    （2026-12-30 豆包工作真机：16 个方案节 8 个中招；授权委托书是 473 字格式件也被判
+    「没有扫描件」）。现在的口径：
+    - evidence（物理附件扫描页）：贴入位还在／没有图且批注写缺料＝红灯；没有图也没有缺料
+      批注＝读不出（复印件应是扫描件，请人工核对）；
+    - form（格式件）／narrative（方案正文）：有图或正文 ≥200 字＝通过；格式件字段没填
+      （批注＋有正文）＝读不出（人工核对，不判红灯）；空壳（<200 字）＋缺料批注＝红灯；
+    - 方案正文 ≥200 字一律通过——缺的事实由批注兜着，不因批注措辞判「未提交方案」。"""
     texts, gdocs = ctx["texts"], ctx["gdocs"]
+    work = ctx.get("work")
+    tpl = _tpl_leaf_names(work) if work is not None else set()
     reds, reads, oks = [], [], []
+    states: dict[str, str] = {}
+    ctx["_required_states"] = states
     for p in files:
         text = texts[p][0] if p in texts else docx_text(p)[0]
         n_img = len(gdocs[p].element.body.findall(".//" + qn("a:blip"))) if p in gdocs else 0
         chars = len(norm(text))
         lacking = next((c for c in _comment_texts(p) if re.search(r"缺料|待补|尚未|未提供|没有|无材料|暂无", c)), "")
+        kind = _section_kind(work, p.stem, tpl) if work is not None else "unknown"
         if "此处贴入" in text:
             reds.append(f"「{p.stem}」还是没料的壳（贴入位还在）")
-        elif not n_img and lacking:
-            reds.append(f"「{p.stem}」里没有扫描件，节内批注写着「{lacking[:24]}…」——材料还没到位")
+            states[p.stem] = "red"
+        elif kind == "evidence":
+            if n_img:
+                oks.append(f"「{p.stem}」已贴入 {n_img} 张图")
+                states[p.stem] = "passed"
+            elif lacking:
+                reds.append(f"「{p.stem}」里没有扫描件，节内批注写着「{lacking[:24]}…」——材料还没到位")
+                states[p.stem] = "red"
+            else:
+                reads.append(f"「{p.stem}」里没有图片、也没有缺料批注——复印件应是扫描件，是不是没贴请人工核对")
+                states[p.stem] = "unreadable"
         elif n_img:
             oks.append(f"「{p.stem}」已贴入 {n_img} 张图")
+            states[p.stem] = "passed"
         elif chars >= 200:   # 经验值：没有扫描件形态、正文成篇的按文本件算
-            oks.append(f"「{p.stem}」有正文 {chars} 字")
+            if kind == "form" and lacking:
+                reads.append(f"「{p.stem}」是格式件（正文 {chars} 字），字段还没填"
+                             f"（批注：「{lacking[:24]}…」）——请人工核对")
+                states[p.stem] = "unreadable"
+            else:
+                oks.append(f"「{p.stem}」有正文 {chars} 字")
+                states[p.stem] = "passed"
+        elif lacking:
+            reds.append(f"「{p.stem}」正文只有 {chars} 字，节内批注写着「{lacking[:24]}…」——还没成篇")
+            states[p.stem] = "red"
         else:
-            reads.append(f"「{p.stem}」里没有图片、正文只有 {chars} 字——复印件应是扫描件，是不是没贴请人工核对")
+            reads.append(f"「{p.stem}」里没有图片、正文只有 {chars} 字——是不是没写/没贴请人工核对")
+            states[p.stem] = "unreadable"
     return ("red", reds) if reds else ("unreadable", reads) if reads else ("passed", oks)
 
 
@@ -1789,12 +1934,14 @@ def preflight(work: Path, registry: dict, gdocs: dict, texts: dict) -> dict:
     读不出（没法下结论，点名请人工核对）／通过；文件内人工与递交动作的条款原样进人工核对清单。
     拿不准一律读不出：红灯只给确定性结论。清单是旧形态（没有「核对方式」列）时全部为空，
     输出不变。"""
-    res: dict[str, list[str]] = {"red": [], "unreadable": [], "passed": [], "manual": [], "hints": []}
+    res: dict[str, list[str]] = {"red": [], "unreadable": [], "passed": [], "manual": [],
+                                 "hints": [], "materials": [], "details": []}
     dqs = [(cid, e) for cid, e in sorted(registry.items()) if e["type"] == "DQ"]
     if not dqs:
         return res
     nodes = _outline_nodes(work)
     cache: dict[str, list[Path]] = {}
+    tpl_leaves = _tpl_leaf_names(work)
 
     def landing(cid: str) -> list[Path]:
         if cid not in cache:
@@ -1809,6 +1956,10 @@ def preflight(work: Path, registry: dict, gdocs: dict, texts: dict) -> dict:
         if e.get("mode") in ("文件内人工", "递交动作"):
             res["manual"].append(f"{tag}——人工核对（{'递交时' if e['mode'] == '递交动作' else '文件内'}）："
                                  f"{e.get('trigger') or e['text']}；{cons}")
+            res["details"].append({"cid": cid, "tag": tag, "state": "manual",
+                                   "selfcheck": e.get("selfcheck", ""), "mode": e.get("mode", ""),
+                                   "files": [], "detail": e.get("trigger") or e["text"],
+                                   "consequence": e.get("consequence", "")})
             continue
         fn = _CHECKERS.get(e.get("selfcheck"))
         if fn is None:
@@ -1818,13 +1969,33 @@ def preflight(work: Path, registry: dict, gdocs: dict, texts: dict) -> dict:
             key = "red" if e["selfcheck"] == "必交件齐全" else "unreadable"
             res[key].append(f"{tag}：{'必交件在目录里有节点但没有节文件' if key == 'red' else '目录里没有承接它的节文件，没法核'}"
                             f"——{cons}")
+            res["details"].append({"cid": cid, "tag": tag, "state": key,
+                                   "selfcheck": e.get("selfcheck", ""), "mode": e.get("mode", ""),
+                                   "files": [], "detail": "目录里有节点但没有节文件" if key == "red"
+                                   else "目录里没有承接它的节文件", "consequence": e.get("consequence", "")})
             continue
-        ctx = {"texts": texts, "gdocs": gdocs, "structure": _structure_rows(work), "entry": e}
+        ctx = {"texts": texts, "gdocs": gdocs, "structure": _structure_rows(work),
+               "entry": e, "work": work}
         try:
             state, detail = fn(files, ctx)
         except Exception as exc:  # noqa: BLE001
             state, detail = "unreadable", [f"自检没能执行（{type(exc).__name__}）——请人工核对"]
         res[state].append(f"{tag}：{'；'.join(detail)}" + (f"——{cons}" if state == "red" else ""))
+        fstates = ctx.get("_required_states") or {}
+        red_files = [p.stem for p in files if fstates.get(p.stem) == "red"] if state == "red" else []
+        res["details"].append({"cid": cid, "tag": tag, "state": state,
+                               "selfcheck": e.get("selfcheck", ""), "mode": e.get("mode", ""),
+                               "files": [p.stem for p in files], "red_files": red_files,
+                               "detail": "；".join(detail), "consequence": e.get("consequence", "")})
+        if state == "red" and e.get("selfcheck") == "必交件齐全":
+            # 材料缺口清单：只收这一条里实际判红的节（同条落点里读不出的格式件不算缺料）
+            fstates = ctx.get("_required_states") or {}
+            for p in files:
+                if fstates.get(p.stem) != "red":
+                    continue
+                kind = _section_kind(work, p.stem, tpl_leaves)
+                if kind in ("evidence", "form") and p.stem not in res["materials"]:
+                    res["materials"].append(p.stem)
     try:
         res["hints"] = format_blank_hints(work, gdocs)
     except Exception as exc:  # noqa: BLE001
@@ -2050,10 +2221,9 @@ def check_global(work: Path, old_names: list[str], allow: set[str] | None = None
             current_values.add(v)
             hit = any(v in norm(full) for full, _ in texts.values())
             if not hit and digit_seq_hit(v, [norm(full) for full, _ in texts.values()]):
-                # 数字吻合仅措辞差异：与真漏写分开（拦截级误报会让报警失去分辨力）
-                warnings.append(f"承诺值写法差异（数字吻合）：{value}（事项：{item}）"
-                                f"——正文未按清单原文落值，人工归一（改正文措辞或更新清单）")
-            elif not hit:
+                # 数字+单位吻合＝已落值（措辞差异不算问题：逐字比对会逼模型改清单迁就正文）
+                hit = True
+            if not hit:
                 issues.append(f"承诺值未落进任何正文：{value}（事项：{item}）——该节未写或值被改写")
         snap_path = body_dir / PROMISE_SNAPSHOT
         prev: set[str] | None = None
@@ -2160,20 +2330,31 @@ _PREFLIGHT_DIRECTIVE = ("[G6 指令] 递交前自检有 {k} 处红灯——先�
 
 
 def format_preflight(pre: dict) -> str:
-    """〔递交前自检〕块：一行计数，下面逐条列红灯与人工核对清单（读不出已进提示行，不重复）。
-    模型常只看回显的尾巴——红灯同时进问题清单，结论行后面还会再列一遍。末尾固定一行
-    [收尾汇报·照抄]：四组计数可直接逐字复制（2026-12-29 opencode 真机：模型凭记忆转述把
-    「负偏离·读不出」写成「通过 4 项（…负偏离…）」，还漏报两条读不出）。"""
+    """〔递交前自检〕块：一行计数，下面逐条列红灯，材料缺口与人工核对压成摘要（完整清单在
+    JSON 与评审页面「缺件与拍板清单」——17 条人工核对平铺会把真正有用的红灯和材料缺口埋掉）。
+    模型常只看回显的尾巴——红灯同时进问题清单，结论行后面还会再列一遍。末尾固定
+    [收尾汇报·照抄] 计数行（2026-12-29 opencode 真机：模型凭记忆转述把「负偏离·读不出」
+    写成「通过 4 项（…负偏离…）」，还漏报两条读不出）；有材料缺口时再给一行可逐字复制的
+    材料缺口清单（2026-12-30 豆包工作真机：5 类材料缺口埋在红灯与人工清单里）。"""
     n = {k: len(pre.get(k) or []) for k in ("red", "unreadable", "passed", "manual")}
     lines = [f"〔递交前自检〕红灯 {n['red']}／读不出 {n['unreadable']}／通过 {n['passed']}"
              f"／人工核对 {n['manual']} 项（废标清单里标了自检项的条款，逐条在节文件上核）"]
     lines += [f"  🔴 {m}" for m in pre.get("red") or []]
+    mats = pre.get("materials") or []
+    if mats:
+        lines.append(f"  📦 必交材料缺口（缺任一响应无效）：{'、'.join(mats)}")
     if pre.get("manual"):
-        lines.append("  📋 人工核对（脚本核不了，收尾汇报原样置顶）：")
-        lines += [f"    - {m}" for m in pre["manual"]]
+        m_in = sum(1 for m in pre["manual"] if "（文件内）" in m)
+        m_out = sum(1 for m in pre["manual"] if "（递交时）" in m)
+        lines.append(f"  📋 人工核对 {n['manual']} 项（文件内 {m_in}／递交时 {m_out}）"
+                     f"——完整清单见评审页面「缺件与拍板清单」；收尾汇报报条数即可，"
+                     f"递交前逐条核对")
     lines.append(f"[收尾汇报·照抄] 递交前自检：红灯 {n['red']}／读不出 {n['unreadable']}／"
                  f"通过 {n['passed']}／人工核对 {n['manual']}——收尾汇报以本行为准逐字转述，"
                  f"读不出不是通过，逐条写明「请人工核对」。")
+    if mats:
+        lines.append(f"[收尾汇报·材料缺口] 必交材料缺 {len(mats)} 类：{'、'.join(mats)}"
+                     f"——缺任一响应无效，逐项向用户点名")
     return "\n".join(lines)
 
 
@@ -2304,6 +2485,11 @@ def main() -> None:
             rules, f"〔用户要求〕{len(rules)} 条（用户对这次标书明确提的要求，照办；与招标文件"
                    "硬要求冲突时以招标文件为准"
                    + ("；收尾汇报里原样列给用户" if is_global else "") + "）。"))
+    if args.section:
+        prog = _section_progress(work)
+        if prog:
+            print()
+            print(prog)
     if not issues:
         print(f"[校验通过] 红线与承诺校验无问题；文档检查查出 {len(findings)} 处，见上表"
               "（不阻断流程，随收尾汇报交给用户处置）" if findings else "[校验通过] 全部合规")

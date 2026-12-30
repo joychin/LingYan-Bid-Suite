@@ -98,6 +98,10 @@ table.t.fx{table-layout:fixed;min-width:640px}
 .tag{display:inline-block;font-size:11px;letter-spacing:.04em;border:1px solid var(--border-strong);color:var(--muted);padding:0 5px;line-height:16px;vertical-align:1px;white-space:nowrap}
 .tag.req{color:var(--accent);border-color:var(--accent)}
 .tag.danger{color:var(--danger);border-color:var(--danger)}
+.todosum{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 4px}
+.todosum span{font-size:12px;border:1px solid var(--border-strong);border-radius:var(--r-sm);padding:2px 8px;color:var(--muted)}
+.todosum span.red{color:var(--danger);border-color:var(--danger)}
+.todosum span.score{color:var(--warn);border-color:var(--warn)}
 /* 条目式清单 */
 .itemlist{margin-top:4px}
 .item{padding:12px 0;border-bottom:1px solid var(--border);font-size:13.5px}
@@ -158,8 +162,9 @@ table.t.fx{table-layout:fixed;min-width:640px}
   </section>
 
   <section class="sec" id="sec2">
-    <div class="sec-head"><h2>二、批注清单</h2><span class="count" id="c2"></span></div>
-    <p class="sec-note">散落在各节 Word 里的批注全量列出——递交前逐项销号：能补的补、要用户给值的找用户、确认不了的原样保留并在收尾汇报点名。批注文本以正文原样为准。</p>
+    <div class="sec-head"><h2>二、缺件与拍板清单</h2><span class="count" id="c2"></span></div>
+    <p class="sec-note" id="cmt-note">批注、承诺清单、递交前自检与人工核对汇到一处：缺什么、卡哪条废标、丢多少分、回填到哪一节——递交前逐项销号。补完材料后让助手重跑全局校验与整本生成，本页自动刷新。批注文本以正文原样为准。</p>
+    <div class="todosum" id="todosum"></div>
     <div class="tablewrap"><table class="t fx" id="cmt-tbl"></table></div>
   </section>
 
@@ -225,15 +230,36 @@ if (DATA.live) document.getElementById("livenote").hidden = false;
   if (!(DATA.vols || []).length) vb.innerHTML = `<div class="volrow"><span class="num">${PENDING}</span></div>`;
 })();
 
-/* 二、批注台账 */
+/* 二、缺件与拍板清单（旧形态没有 todo_items 时退回原批注台账） */
 (function () {
   const tbl = document.getElementById("cmt-tbl");
-  const items = DATA.comments || [];
-  document.getElementById("c2").textContent = items.length ? `${items.length} 条` : "";
-  if (!items.length) { tbl.outerHTML = `<p class="sec-note" style="margin-top:12px">还没有批注——占位与待办事项随写作进程出现在各节正文里。</p>`; return; }
+  const todo = DATA.todo_items || [];
+  const comments = DATA.comments || [];
+  if (todo.length) {
+    const sm = DATA.todo_summary || {};
+    const LVL = { red: ["废标级", "danger"], score: ["丢分", "danger"],
+                  confirm: ["待确认", ""], manual: ["人工核对", ""] };
+    document.getElementById("todosum").innerHTML =
+      `<span class="red">堵住递交 ${sm.red || 0} 项</span>` +
+      `<span class="score">丢分 ${sm.score || 0} 项</span>` +
+      `<span>待确认 ${sm.confirm || 0} 项</span>` +
+      `<span>人工核对 ${sm.manual || 0} 项</span>`;
+    document.getElementById("c2").textContent = `${todo.length} 项`;
+    tbl.innerHTML = `<colgroup><col style="width:8%"><col><col style="width:30%"><col style="width:24%"><col style="width:10%"></colgroup>` +
+      `<thead><tr><th>级别</th><th>事项（缺什么/要确认什么）</th><th>影响</th><th>回填位置</th><th>状态</th></tr></thead><tbody>` +
+      todo.map(i => { const [label, cls] = LVL[i.level] || ["待办", ""];
+        return `<tr><td><span class="tag ${cls}">${esc(label)}</span></td>` +
+          `<td>${esc(i.text)}</td><td>${esc(i.impact)}</td>` +
+          `<td class="src" title="${esc(i.where)}">${esc(i.where)}</td><td>${esc(i.status)}</td></tr>`; }).join("") +
+      `</tbody>`;
+    return;
+  }
+  document.getElementById("todosum").innerHTML = "";
+  document.getElementById("c2").textContent = comments.length ? `${comments.length} 条` : "";
+  if (!comments.length) { tbl.outerHTML = `<p class="sec-note" style="margin-top:12px">还没有批注——占位与待办事项随写作进程出现在各节正文里。</p>`; return; }
   tbl.innerHTML = `<colgroup><col style="width:22%"><col><col style="width:28%"></colgroup>` +
     `<thead><tr><th>所在章节</th><th>批注内容</th><th>锚定段落</th></tr></thead><tbody>` +
-    items.map(c => `<tr><td class="cat">${esc(c.file)}</td><td>${esc(c.text)}</td><td class="src" title="${esc(c.anchor)}">${esc(c.anchor)}</td></tr>`).join("") +
+    comments.map(c => `<tr><td class="cat">${esc(c.file)}</td><td>${esc(c.text)}</td><td class="src" title="${esc(c.anchor)}">${esc(c.anchor)}</td></tr>`).join("") +
     `</tbody>`;
 })();
 

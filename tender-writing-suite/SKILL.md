@@ -13,7 +13,7 @@ examples_en:
   - "Write the bid based on this tender document"
   - "Analyze this tender document and tell me how to structure our response"
   - "Check my bid document for anything missing"
-version: 2.8.3
+version: 2.9.0
 author: 灵燕智能
 ---
 
@@ -60,6 +60,13 @@ tender-review（评审台）、tender-docx（合册交付）、tender-sanitize�
 - **停轮点只有两类**：确认门（G2–G6；G1 为解析异常门，仅警示/来源未决时停）与
   需要用户给值的岔口（来源确认 / 响应文件拆分多方案 / 家底确认）；其余步骤连续执行到下一道门是设计意图，**不算连跑**。
 - **违规只有两种**：门同轮连过、无上游产物跳步；步骤之间不停轮不违规。
+- **过程播报走回复正文**：每个子步骤开工前在回复正文写一行 20 字内播报（句式与
+  逐节续播见 @references/reply-style.md「步骤播报」）——写在思考里或只填进命令
+  description 用户都看不见；逐节写作这类长任务按节（或每批 3–5 节）续播，别从头
+  安静到尾。
+- **启动先做依赖预检**：第零步跑
+  `python3 tender-docx/scripts/docx_toolkit.py env-check`，缺项与安装命令一次性
+  告诉用户（别等画图/转 PDF 才发现降级）；只读、不装。
 
 ## 技能路由
 

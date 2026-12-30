@@ -13,7 +13,7 @@ examples_en:
   - "Open the review page so I can edit the outline"
   - "Refresh the commitments review page"
   - "Save my outline edits"
-version: 2.8.3
+version: 2.9.0
 author: 灵燕智能
 ---
 
@@ -40,7 +40,7 @@ tender-analysis（G1/G2 报告、G3 首建）与 tender-writing（G4/G5/G6 刷�
 |---|---|---|
 | 分析报告（G1/G2） | `templates/analysis-report.html` | `build_review.py --pages report` |
 | 评审台（G3 起，目录/指引/承诺 tab） | `templates/review-workbench.html` | `build_review.py` 全量 |
-| 写作进度（第五步首开） | `templates/progress.html` | `build_review.py` 全量产出；服务模式 `/<token>/progress.html` 自刷新 |
+| 写作进度（第五步首开，含缺件与拍板清单） | `templates/progress.html` | `build_review.py` 全量产出；服务模式 `/<token>/progress.html` 自刷新 |
 
 ```bash
 python3 tender-review/scripts/build_review.py --work work --pages report   # 分析阶段（G1/G2）：只产分析报告

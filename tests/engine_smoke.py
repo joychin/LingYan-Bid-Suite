@@ -6907,6 +6907,153 @@ def e146():
           and "body/ 下有目录「_json/」" in out, out[-400:])
 
 
+def e147():
+    """TOC 制表位按目录锚点所在节算（2026-12-30 豆包工作真机：横向索引表在前，sections[0]
+    是横向页，竖版目录的页码制表位被算成 25.45 厘米，页码落到纸外）。"""
+    from copy import deepcopy
+    tk_mod = _load("tender-docx/scripts/docx_toolkit.py")
+    tk_mod.require_docx()
+    doc = Document()
+    body = doc.element.body
+    final = body.find(qn("w:sectPr"))
+    pg_sz, pg_mar = final.find(qn("w:pgSz")), final.find(qn("w:pgMar"))
+    pg_sz.set(qn("w:w"), "11906")
+    pg_sz.set(qn("w:h"), "16838")
+    pg_mar.set(qn("w:left"), "1134")
+    pg_mar.set(qn("w:right"), "1134")
+    land = deepcopy(final)
+    sz = land.find(qn("w:pgSz"))
+    sz.set(qn("w:w"), "16838")
+    sz.set(qn("w:h"), "11906")
+    sz.set(qn("w:orient"), "landscape")
+    p0 = OxmlElement("w:p")
+    ppr = OxmlElement("w:pPr")
+    ppr.append(land)
+    p0.append(ppr)
+    marker = doc.add_paragraph("目录")
+    body.insert(list(body).index(marker._p), p0)
+    old_layout = getattr(tk_mod, "_LAYOUT", None)
+    tk_mod._LAYOUT = {"toc": {"leader": "dot"}}
+    try:
+        tk_mod._fill_toc(doc, marker._p, [("第一章 测试", 1, False)])
+    finally:
+        tk_mod._LAYOUT = old_layout
+    entry = marker._p.getnext()
+    tabs = entry.find(qn("w:pPr")).find(qn("w:tabs"))
+    tab = tabs.find(qn("w:tab")) if tabs is not None else None
+    pos = int(tab.get(qn("w:pos"))) if tab is not None else -1
+    check("E147 TOC 制表位按目录所在节（竖版）算，不拿 sections[0] 的横向页宽：16.75 厘米",
+          pos == 9496 and tk_mod._toc_sectpr(marker._p, doc) is not None,
+          f"pos={pos}（期望 9496；旧行为 14428）")
+    check("E147b 横向节的版心制表位仍是 25.45 厘米（helper 本身没写死）",
+          round(tk_mod._tab_pos_of_sect(land) / 635) == 14428,
+          str(tk_mod._tab_pos_of_sect(land)))
+
+
+def e148():
+    """inspect 三项版面检查：目录制表位越界、长表行距、长表跨页保护。"""
+    from docx.enum.style import WD_STYLE_TYPE
+    from docx.enum.text import WD_TAB_ALIGNMENT, WD_TAB_LEADER
+    tk_mod = _load("tender-docx/scripts/docx_toolkit.py")
+    tk_mod.require_docx()
+
+    def make_doc(path, bad: bool):
+        d = Document()
+        sec = d.sections[0]
+        sec.page_width, sec.page_height = Cm(21), Cm(29.7)
+        sec.left_margin = sec.right_margin = Cm(2)
+        st = d.styles.add_style("TOC 1", WD_STYLE_TYPE.PARAGRAPH)
+        p = d.add_paragraph("第一章 测试\t1", style=st)
+        p.paragraph_format.tab_stops.add_tab_stop(
+            Cm(25.45 if bad else 16.7), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS)
+        t = d.add_table(rows=12, cols=2)
+        for ri, row in enumerate(t.rows):
+            for ci, cell in enumerate(row.cells):
+                cp = cell.paragraphs[0]
+                cp.add_run(f"内容{ri}-{ci}")
+                cp.paragraph_format.line_spacing = 1.5 if bad else 1.0
+            trpr = row._tr.get_or_add_trPr()
+            if not bad:
+                trpr.append(OxmlElement("w:cantSplit"))
+                if ri == 0:
+                    trpr.append(OxmlElement("w:tblHeader"))
+        if bad:
+            t2 = d.add_table(rows=21, cols=2)   # 21 行、表头不重复
+            for row in t2.rows:
+                for cell in row.cells:
+                    cell.paragraphs[0].add_run("内容")
+                    cell.paragraphs[0].paragraph_format.line_spacing = 1.0
+        d.save(path)
+
+    bad_p = WORK / "e148-bad.docx"
+    ok_p = WORK / "e148-ok.docx"
+    make_doc(bad_p, True)
+    make_doc(ok_p, False)
+    kinds_bad = {f["kind"] for f in tk_mod.inspect_docx(bad_p)}
+    kinds_ok = {f["kind"] for f in tk_mod.inspect_docx(ok_p)}
+    check("E148a 目录制表位 25.45 厘米 > 版心 17 厘米：点名（确定）",
+          "toc_tab_offpage" in kinds_bad, str(kinds_bad))
+    check("E148b 12 行长表 1.5 倍行距、无行不跨页：两项都点名；21 行表头不重复也点名",
+          {"table_line_tall", "table_split", "table_header_repeat"} <= kinds_bad, str(kinds_bad))
+    check("E148c 阴性对照：16.7 厘米制表位、单倍行距、行不跨页+表头重复——一项都不报",
+          not ({"toc_tab_offpage", "table_line_tall", "table_split", "table_header_repeat"} & kinds_ok),
+          str(kinds_ok))
+
+
+def e149():
+    """合册缺节时给 body/ 里名字近似的候选文件（节点名与文件名须逐字一致）。"""
+    outline = ("# 响应文件：投标文件\n## 目录\n- 封面\n- 目录\n- 技术/商务条款响应/偏差表\n")
+    work, _book = make_work("e149-missing-cand", outline)
+    tk("create", work / "body" / "技术商务条款响应偏差表.docx", "--title", "技术商务条款响应偏差表",
+       "--body", body("e149", [{"text": _LSENT2}]))
+    code, out = tk("assemble", "--work", work)
+    check("E149 缺失节点名 body/ 里名字近似的文件，并点破「节点名与文件名须逐字一致」",
+          code == 0 and "缺失节：技术/商务条款响应/偏差表" in out
+          and "技术商务条款响应偏差表.docx" in out and "名字近似的文件" in out
+          and "逐字一致" in out, out[-600:])
+
+
+def e150():
+    """env-check：一次列出依赖与外部程序；缺项给安装命令；只读、退出码 0。"""
+    code, out = tk("env-check")
+    check("E150 env-check 一次列全依赖（Python/python-docx/LibreOffice/中文字体），退出码 0",
+          code == 0 and "[依赖预检]" in out and "python-docx" in out
+          and "LibreOffice" in out and "中文字体" in out, out[:500])
+
+
+def e151():
+    """rename-book：内容不变时只改成品名（指纹随迁、字节不变、重复跑幂等）。"""
+    import hashlib
+    outline = ("# 响应文件：投标文件\n## 目录\n- 封面\n- 目录\n- 正文节\n")
+    work, _book = make_work("e151-rename", outline)
+    tk("create", work / "body" / "正文节.docx", "--title", "正文节", "--body",
+       body("e151-body", [{"text": _LSENT2}]))
+    code, out = tk("assemble", "--work", work)
+    old = (books(work) or [None])[0]
+    assert code == 0 and old is not None, out
+    before = hashlib.sha256(old.read_bytes()).hexdigest()
+    code_r, out_r = tk("rename-book", "--work", work, "--entity", "测试科技有限公司")
+    new = book_root(work) / "投标文件-测试科技有限公司.docx"
+    check("E151a 只改文件名：新名字带主体、旧文件消失、内容字节不变、指纹跟着改名",
+          code_r == 0 and "[已改名]" in out_r and new.is_file() and not old.exists()
+          and hashlib.sha256(new.read_bytes()).hexdigest() == before
+          and Path(str(new) + ".fingerprint.json").is_file(), out_r[-400:])
+    code_r2, out_r2 = tk("rename-book", "--work", work, "--entity", "测试科技有限公司")
+    check("E151b 幂等：已经是目标名字时不重复改名", code_r2 == 0 and "没有文件需要改" in out_r2, out_r2)
+
+
+def e152():
+    """表格 span 合计不符：报错点明这一行有几格、span 各是多少、改到多少。"""
+    work, _book = make_work("e152-span", "# 响应文件：投标文件\n## 目录\n- 封面\n- 目录\n- 表节\n")
+    spec = [{"type": "table", "header": ["甲", "乙"],
+             "rows": [[{"t": "x", "span": 2}, {"t": "y", "span": 2}]]}]
+    code, out = tk("create", work / "body" / "表节.docx", "--title", "表节",
+                   "--body", body("e152", spec))
+    check("E152 span 合计不符的报错带逐格 span 与改法（不是只说「与表头不符」）",
+          code != 0 and "这一行有 2 格" in out and "span=[2, 2]" in out
+          and "改到合计 2" in out, out[-400:])
+
+
 if __name__ == "__main__":
     for name, fn in (("E01", e01), ("E02", e02), ("E03", e03), ("E04", e04), ("E05", e05), ("E06", e06),
                      ("E07", e07), ("E08", e08), ("E09", e09), ("E10", e10), ("E11", e11), ("E12", e12),
@@ -6941,7 +7088,9 @@ if __name__ == "__main__":
                      ("E131", e131), ("E132", e132), ("E133", e133), ("E134", e134),
                      ("E135", e135), ("E136", e136), ("E137", e137), ("E138", e138), ("E139", e139),
                      ("E140", e140), ("E141", e141), ("E142", e142), ("E143", e143),
-                     ("E144", e144), ("E145", e145), ("E146", e146)):
+                     ("E144", e144), ("E145", e145), ("E146", e146),
+                     ("E147", e147), ("E148", e148), ("E149", e149), ("E150", e150),
+                     ("E151", e151), ("E152", e152)):
         run(name, fn)
     print(f"\n{len(PASS)} 通过 / {len(FAIL)} 失败")
     for f_ in FAIL:

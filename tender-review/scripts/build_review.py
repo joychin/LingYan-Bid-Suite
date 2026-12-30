@@ -52,8 +52,8 @@ def _sibling_scripts(name: str) -> Path:
 for _sib in ("tender-writing", "tender-docx"):
     sys.path.append(str(_sibling_scripts(_sib)))
 from apply_review import GUIDE_RELPATH, OUTLINE_RELPATH, PROMISE_RELPATH, _sha256, _volumes
-from check_writing import (ID_RE, _parse_annotations, _read, _registry_payload,
-                           _resolve_source, _split_tables, table_rows)
+from check_writing import (ID_RE, _landing_sections, _outline_nodes, _parse_annotations, _read,
+                           _registry_payload, _resolve_source, _split_tables, table_rows)
 from docx_toolkit import para_text_full, require_docx, sanitize_name
 
 TEMPLATE = Path(__file__).parent.parent / "templates" / "review-workbench.html"
@@ -358,6 +358,12 @@ def collect_payload(work: Path) -> dict:
             decisions = {}
     registry, scores = _registry_payload(work)
     disq_n, disq_top = _disq_payload(work)
+    # 硬门槛：必交件齐全 + 自动核对的废标条款——分析阶段就要让用户知道缺哪类材料＝响应无效
+    hard_gates = [{"text": e.get("text", ""), "trigger": e.get("trigger", ""),
+                   "consequence": e.get("consequence", "")}
+                  for cid, e in sorted(registry.items())
+                  if e.get("type") == "DQ" and e.get("selfcheck") == "必交件齐全"
+                  and e.get("mode") == "自动"]
     # 总览待办卡计数（2026-12-29 真机：交付后总览显示「当前没有待确认事项」，红灯与批注
     # 只在进度页——用户只看总览会误以为无事待办）：递交前自检红灯数 + 未销号批注数
     chk = None
@@ -391,6 +397,7 @@ def collect_payload(work: Path) -> dict:
         "parse": _parse_payload(work),
         "disq_count": disq_n,
         "disq_items": disq_top,
+        "hard_gates": hard_gates,
         "written_keys": _written_keys(work, guide_rows),
         "decisions": {"gates": decisions.get("gates", []),
                       "clarifications": decisions.get("clarifications", {})},
@@ -538,6 +545,70 @@ def _comments_scan(work: Path) -> list[dict]:
     return out
 
 
+def _todo_payload(work: Path, registry: dict, comments: list[dict],
+                  pending_proms: list[dict], check: dict | None) -> tuple[list[dict], dict]:
+    """缺件与拍板清单：把散在批注、承诺清单、自检红灯、人工核对里的待办汇成一张表。
+    旧形态（登记表没有落点形态/自检项列）返回空表——老页面输出不变（阴性对照）。"""
+    new_form = any("carrier" in e for e in registry.values()) or \
+        any(e.get("type") == "DQ" and "selfcheck" in e for e in registry.values())
+    if not new_form:
+        return [], {}
+    pre = (check or {}).get("preflight") or {}
+    nodes = _outline_nodes(work)
+
+    def landing(cid: str):
+        return _landing_sections(work, nodes, cid) if nodes else []
+
+    red_by_file: dict[str, dict] = {}
+    for d in pre.get("details") or []:
+        if d.get("state") == "red":
+            for f in d.get("red_files") or d.get("files") or []:
+                red_by_file.setdefault(f, d)
+    score_by_file: dict[str, dict] = {}
+    score_ref: dict[str, str] = {}
+    for cid, e in registry.items():
+        if e.get("type") == "SCORE" and e.get("carrier") == "证据件":
+            for p in landing(cid):
+                score_by_file.setdefault(p.stem, e)
+                score_ref[p.stem] = cid
+    items: list[dict] = []
+    for c in comments:
+        f, text, anchor = c.get("file", ""), c.get("text", ""), c.get("anchor", "")
+        where = f + (f" · {anchor}" if anchor else "")
+        if f in red_by_file:
+            d = red_by_file[f]
+            items.append({"level": "red", "section": f, "text": text, "anchor": anchor,
+                          "impact": f"废标级：{d.get('tag', '')}——"
+                                    f"{d.get('consequence') or d.get('detail', '')}",
+                          "ref": d.get("cid", ""), "where": where, "status": "未解决"})
+        elif f in score_by_file:
+            e = score_by_file[f]
+            m = re.match(r"\s*(\d+(?:\.\d+)?)", str(e.get("score") or ""))
+            score_txt = f"{m.group(1)} 分" if m else (str(e.get("score") or "") or "?")
+            items.append({"level": "score", "section": f, "text": text, "anchor": anchor,
+                          "impact": f"丢 {score_txt}：评分项「{e.get('text', '')}」"
+                                    f"证据件缺料", "ref": score_ref.get(f, ""),
+                          "where": where, "status": "待补材料"})
+        else:
+            items.append({"level": "confirm", "section": f, "text": text, "anchor": anchor,
+                          "impact": "待确认／待补（不影响废标与评分判定）", "ref": "",
+                          "where": where, "status": "待确认"})
+    for p in pending_proms:
+        items.append({"level": "confirm", "section": "承诺清单",
+                      "text": f"{p.get('item', '')}：{p.get('value') or '（空）'}",
+                      "anchor": (p.get("note") or "")[:40],
+                      "impact": "承诺值待确认（正文按批注留缺口）", "ref": "",
+                      "where": "承诺清单 / 对应格式件", "status": "待确认"})
+    for m in pre.get("manual") or []:
+        items.append({"level": "manual", "section": "递交前人工核对", "text": m,
+                      "anchor": "", "impact": "人工核对（脚本核不了）", "ref": "",
+                      "where": "文件内／递交时逐条核对", "status": "待核对"})
+    order = {"red": 0, "score": 1, "confirm": 2, "manual": 3}
+    items.sort(key=lambda x: (order.get(x["level"], 9), x.get("section", ""), x.get("text", "")))
+    summary = {k: sum(1 for i in items if i["level"] == k) for k in order}
+    return items, summary
+
+
 def progress_payload(work: Path) -> dict:
     """写作进度面板的独立采集（不进 collect_payload——批注扫描别拖慢评审台 GET）。"""
     work = Path(work)
@@ -579,6 +650,8 @@ def progress_payload(work: Path) -> dict:
             check = json.loads(cp.read_text(encoding="utf-8"))
         except Exception:
             check = None
+    registry, _scores = _registry_payload(work)
+    todo_items, todo_summary = _todo_payload(work, registry, comments, pending_proms, check)
 
     st = _structure_payload(work) or {}
     strow = {r["k"]: r.get("v", "") for r in (st.get("rows") or [])}
@@ -596,6 +669,8 @@ def progress_payload(work: Path) -> dict:
                    "issues": len((check or {}).get("issues", []))},
         "comments": comments,
         "promises": pending_proms,
+        "todo_items": todo_items,
+        "todo_summary": todo_summary,
         "check": check,
     }
 
@@ -662,6 +737,12 @@ def main() -> None:
     report.write_text(render_report(payload, workbench=with_workbench), encoding="utf-8")
     tail = "，页脚含评审台回链" if with_workbench else ""
     print(f"[分析报告已生成] {report}（只读展示产物——分析阶段的唯一交付面，可转发{tail}）")
+    hg = payload.get("hard_gates") or []
+    if hg:
+        bits = "；".join(f"{h['text']}" + (f"（{h['trigger'][:40]}）" if h.get("trigger") else "")
+                        for h in hg)
+        print(f"[硬门槛] {len(hg)} 条必交件条款——缺任一＝响应无效：{bits}。"
+              f"请现在向用户点名要齐（详见分析报告「废标条款」），不要等交付红灯才说。")
     mega = [(i + 1, len(p)) for i, p in enumerate((payload.get("fmt") or {}).get("prose") or [])
             if len(p) > PROSE_MEGA_CHARS]
     if mega:

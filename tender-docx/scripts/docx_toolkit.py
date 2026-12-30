@@ -1776,8 +1776,10 @@ def _emit_table_inner(doc: Document, blk: dict) -> None:
     if strict:
         for rn, specs in enumerate(rspecs, start=2 if hspecs else 1):
             if sum(s for _, s, _ in specs) != grid_w:
-                raise ValueError(f"表格第 {rn} 行网格（{sum(s for _, s, _ in specs)} 列）"
-                                 f"与表头（{grid_w} 列）不符——核对该行各 cell 的 span")
+                spans = [s for _, s, _ in specs]
+                raise ValueError(f"表格第 {rn} 行网格（{sum(spans)} 列）与表头（{grid_w} 列）不符"
+                                 f"——这一行有 {len(specs)} 格，span={spans}（合计 {sum(spans)}）；"
+                                 f"把这一行各 cell 的 span 改到合计 {grid_w}，或补/删格")
     else:
         # 宽松模式（纯字符串表）：短行补空格到网格宽，保持旧契约
         hspecs = hspecs + [("", 1, None) for _ in range(grid_w - len(hspecs))]
@@ -5593,7 +5595,15 @@ def cmd_assemble(args) -> None:
                     norm_blocks.update(_body_kids(master)[n_before:])
                 used_files.add(sf)
             else:
-                warnings.append(f"缺失节：{title}（{'前置页' if in_front else '章节'}，整本中留空位）")
+                cand_dir = body_dir / sanitize_name(vol["name"]) if multi else body_dir
+                cands = _missing_section_candidates(cand_dir, title)
+                extra = ""
+                if cands:
+                    extra = ("——body/ 里有名字近似的文件："
+                             + "、".join(f"「{c}」" for c in cands)
+                             + "（未并入；节点名与节文件名须逐字一致，/ 等非法字符会换成空格）"
+                             "——改文件名与节点逐字一致，或改目录节点名后重新合册")
+                warnings.append(f"缺失节：{title}（{'前置页' if in_front else '章节'}，整本中留空位）{extra}")
             # 前置节（封面之后的评分索引表/报价函等格式件）每节独立起页——
             # Word 与 LibreOffice 度量不同，封面溢行时格式件会贴到上一页
             # （2026-11-21 实测），段前分页对齐正文章的独立起页惯例
@@ -5615,9 +5625,6 @@ def cmd_assemble(args) -> None:
             _emit_node(top, 1)
         if not user_tpl:
             _repoint_body_refs(master, body_hdr_pn, body_ftr_pn)
-        toc_end = None
-        if toc_marker is not None:
-            toc_end = _fill_toc(master, toc_marker, toc_entries, toc_depth)
         n_lists = _restyle_all(master, chapter_plan, numbering, args.flat_outline)
         fig_notes: list[str] = []
         if getattr(args, "number_figures", False):
@@ -5628,6 +5635,11 @@ def cmd_assemble(args) -> None:
         _clear_table_cell_indents(master)
         font_notes = _solidify_fonts(master, normalize=norm_blocks)
         _apply_landscape_regions(master, chapter_plan, landscape_titles)
+        toc_end = None
+        if toc_marker is not None:
+            # 填目录放在横向区段落好之后：目录制表位按目录所在节的版心算（中间态首个
+            # sectPr 可能是横向索引表——2026-12-30 豆包工作真机 25.45 厘米越界）
+            toc_end = _fill_toc(master, toc_marker, toc_entries, toc_depth)
         # 孤儿节文件点名（多册只扫本册子目录，单册扫 body 根）
         if not any(n["text"] == "目录" for n in vol["nodes"]):
             warnings.append("目录树中无「目录」节点——未生成目录页，且全文按前置区处理（无章节编号）")
@@ -5763,6 +5775,38 @@ def _section_file(body_dir: Path, vol_name: str, title: str, multi: bool) -> Pat
     return p if p.is_file() else None
 
 
+def _missing_section_candidates(scan_dir: Path, title: str) -> list[str]:
+    """缺节时给 body/ 里名字近似的节文件——节点名与节文件名须逐字一致（/ 等非法字符换空格）。
+    真机：目录节点「技术/商务条款响应/偏差表」、文件被写成别的命名，合册只报缺节，模型
+    在文件名上绕圈（2026-12-30 复盘「隐藏约定」）。只提示候选，不自动替换。"""
+    if not scan_dir.is_dir():
+        return []
+    want = sanitize_name(title)
+
+    def loose(s: str) -> str:
+        return re.sub(r"[\s_\-·.,，、/\\]+", "", s)
+
+    wnorm = loose(title)
+    scored: list[tuple[float, str]] = []
+    for f in scan_dir.glob("*.docx"):
+        if f.name.startswith(("~$", ".~", "整本-")):
+            continue
+        stem = f.stem
+        if sanitize_name(stem) == want:
+            score = 1.0
+        else:
+            sn = loose(stem)
+            if sn == wnorm:
+                score = 0.99
+            else:
+                from difflib import SequenceMatcher
+                score = SequenceMatcher(None, wnorm, sn).ratio()
+        if score >= 0.6:
+            scored.append((score, f.name))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [n for _, n in scored[:3]]
+
+
 def _append_container_heading(master: Document, title: str, num: str, page_break: bool) -> None:
     """容器章（目录树中有子节、无节文件的分组节点）：产章标题占位。"""
     try:
@@ -5842,6 +5886,50 @@ def _enable_update_fields(doc: Document) -> None:
         settings.insert(0, uf)
 
 
+def _toc_sectpr(marker, doc: Document):
+    """目录锚点段落所在节的 sectPr：沿其父容器找该段（含自身）之后第一个 w:sectPr。
+
+    OOXML 的节属性写在节末尾——一个段落归属它后面第一个 sectPr（段级或 body 级）。
+    合册中间态第一个 sectPr 可能是横向的评审索引表（封面/目录还没有自己的分节），
+    拿 sections[0] 算版心会把竖版目录的页码制表位按横向页宽算到纸外（2026-12-30
+    豆包工作真机：25.45 厘米 > 版心 17 厘米）。"""
+    parent = marker.getparent() if marker is not None else None
+    if parent is None:
+        return None
+    seen = False
+    for el in parent.iterchildren():
+        if el is marker:
+            seen = True
+        if not seen:
+            continue
+        if el.tag == qn("w:p"):
+            ppr = el.find(qn("w:pPr"))
+            sp = ppr.find(qn("w:sectPr")) if ppr is not None else None
+            if sp is not None:
+                return sp
+        elif el.tag == qn("w:sectPr"):
+            return el
+    final = doc.element.body.find(qn("w:sectPr"))
+    return final
+
+
+def _tab_pos_of_sect(sect):
+    """sectPr → 目录页码制表位（版心右缘内缩 0.25 厘米）；读不出返回内置 14.4 厘米。"""
+    from docx.shared import Emu
+    try:
+        pg = sect.find(qn("w:pgSz"))
+        mar = sect.find(qn("w:pgMar"))
+        width = int(pg.get(qn("w:w")))
+        left = int(mar.get(qn("w:left")) or 0) if mar is not None else 0
+        right = int(mar.get(qn("w:right")) or 0) if mar is not None else 0
+        usable = width - left - right
+        if usable <= 0:
+            return Cm(14.4)
+        return Emu(int(usable * 635) - 90000)   # twip → EMU（1 twip = 635 EMU）
+    except (TypeError, ValueError, AttributeError):
+        return Cm(14.4)
+
+
 def _fill_toc(master: Document, marker, entries: list[tuple[str, int, bool]],
               depth_limit: int = 3):
     """在目录标题段之后插入静态条目（TOC 域包裹；条目带点线制表位——
@@ -5858,15 +5946,14 @@ def _fill_toc(master: Document, marker, entries: list[tuple[str, int, bool]],
     entries = [e for e in entries if e[1] <= depth_limit]
     if not entries:
         return None
-    # 引导线跟登记的公司版式（点线／短线／下划线／无）；制表位落在版心右缘——登记了版式按版心的页边距算，
+    # 引导线跟登记的公司版式（点线／短线／下划线／无）；制表位落在版心右缘——登记了版式按目录
+    # 锚点所在节的版心算（不是 sections[0]：合册中间态第一个 sectPr 可能是横向索引表），
     # 没登记是内置的 14.4 厘米
-    from docx.shared import Emu
     leader = _lay("toc", "leader", default="dot") or "dot"
     leader_enum = {"dot": WD_TAB_LEADER.DOTS, "hyphen": WD_TAB_LEADER.DASHES,
                    "underscore": WD_TAB_LEADER.LINES, "heavy": WD_TAB_LEADER.HEAVY}.get(leader, WD_TAB_LEADER.SPACES)
     if _LAYOUT is not None:
-        sec = master.sections[0]
-        tab_pos = Emu(int(sec.page_width - sec.left_margin - sec.right_margin) - 90000)
+        tab_pos = _tab_pos_of_sect(_toc_sectpr(marker, master))
     else:
         tab_pos = Cm(14.4)
 
@@ -6934,6 +7021,24 @@ def _exact_line_pt(p_el, doc: Document):
     return None
 
 
+def _eff_line_ratio(p_el, doc: Document) -> float | None:
+    """段落生效的自动行距倍数（w:lineRule=auto 的 w:line/240；固定值/最小值不在这里算，
+    交给 _exact_line_pt）；直写优先，其次样式链；都没写按单倍。"""
+    holders = [p_el.find(qn("w:pPr"))] + [st.element.find(qn("w:pPr")) for st in _style_chain(p_el, doc)]
+    for ppr in holders:
+        sp = ppr.find(qn("w:spacing")) if ppr is not None else None
+        if sp is None or not sp.get(qn("w:line")):
+            continue
+        rule = sp.get(qn("w:lineRule")) or "auto"
+        if rule in ("exact", "atLeast"):
+            return None
+        try:
+            return int(sp.get(qn("w:line"))) / 240
+        except (TypeError, ValueError):
+            return None
+    return 1.0
+
+
 def _sect_width_emu(sectpr) -> int:
     if sectpr is not None:
         sz, mar = sectpr.find(qn("w:pgSz")), sectpr.find(qn("w:pgMar"))
@@ -7412,6 +7517,37 @@ def inspect_docx(path, final=False, core_placeholders=True, props=True, label=No
             if need > size_max * 1.3:
                 basis += f"，全部约 {need:.0f} 磅"
             add("row_clip", level, f"第 {ti} 张表第 {ri} 行", "固定行高会裁掉文字", basis)
+        # 表内行距：公司版式的 1.5 倍行距会灌进表格（2026-12-30 豆包工作真机：偏离表 40 页、
+        # 索引表格子高一倍）。只报疑似，不自动改——格式件只拷不改。
+        ratios: list[float] = []
+        for row in rows[hi:]:
+            for c in row:
+                if c["cont"]:
+                    continue
+                for p in c["tc"].findall(qn("w:p")):
+                    if _el_text(p):
+                        rr = _eff_line_ratio(p, doc)
+                        if rr is not None:
+                            ratios.append(rr)
+        if ratios and len(rows) >= 10:   # 短表行距大一点无碍；长表才把页数撑爆
+            ratios.sort()
+            med = ratios[len(ratios) // 2]
+            if med >= 1.15:
+                add("table_line_tall", "确定" if med >= 2.0 else "疑似",
+                    f"第 {ti} 张表（{hdr_name(ti, 0)}）", "表格内行距偏大",
+                    f"表内行距约 {med:g} 倍（表格行高被撑大，长表会明显多页；单倍更紧凑）——共 {len(rows)} 行")
+        # 长表跨页保护：行不跨页 / 表头跨页重复（引擎建的表天然带，拷入的表常没有）
+        trs = tbl_el.findall(qn("w:tr"))
+        if len(trs) >= 10:
+            n_cant = sum(1 for tr in trs
+                         if tr.find(f"{qn('w:trPr')}/{qn('w:cantSplit')}") is not None)
+            if n_cant * 2 < len(trs):
+                add("table_split", "疑似", f"第 {ti} 张表（{hdr_name(ti, 0)}）", "长表行未设不跨页",
+                    f"{len(trs)} 行里只有 {n_cant} 行设了「行不跨页」——跨页时一行会被拆到两页，"
+                    "在行属性里勾「允许跨页断行」的反项或按引擎表格口径重建")
+        if len(trs) >= 20 and trs and trs[0].find(f"{qn('w:trPr')}/{qn('w:tblHeader')}") is None:
+            add("table_header_repeat", "疑似", f"第 {ti} 张表（{hdr_name(ti, 0)}）", "长表表头未设跨页重复",
+                f"{len(trs)} 行的长表翻页后看不到表头——首行表头设「在各页顶端以标题行形式重复出现」")
 
     def tables_pass():
         head = ""
@@ -7590,9 +7726,38 @@ def inspect_docx(path, final=False, core_placeholders=True, props=True, label=No
             add("comments_open", "确定", "批注", f"还有 {anchored} 条批注没处理", "递交前逐条处理并删除——批注会随 Word 文件一起交出去")
         scope["comments"] = scope.get("comments", 0) + max(anchored, n_bodies)
 
+    def toc_pass():
+        """目录页码制表位越界：制表位落在版心右缘之外，页码会被顶到纸外。
+        公司版式按目录所在节的版心算（_fill_toc），这里按同一口径复核——中间态取错节
+        （横向索引表在前）时会算成 25.45 厘米，竖版目录的页码就看不见了。"""
+        for child in blocks:
+            if child.tag != qn("w:p"):
+                continue
+            sname = _style_name(child, doc)
+            low = re.sub(r"\s+", "", sname or "").lower()
+            if not (low.startswith("toc") or "目录" in (sname or "")):
+                continue
+            ppr = child.find(qn("w:pPr"))
+            tabs = ppr.find(qn("w:tabs")) if ppr is not None else None
+            if tabs is None:
+                continue
+            usable = widths.get(id(child)) or 0
+            for tab in tabs.findall(qn("w:tab")):
+                try:
+                    pos_tw = int(tab.get(qn("w:pos")))
+                except (TypeError, ValueError):
+                    continue
+                if usable and pos_tw * 635 > usable + 72000:   # 容差 0.2 厘米
+                    where, anchor = para_where(child)
+                    add("toc_tab_offpage", "确定", where, "目录页码制表位在版心外",
+                        f"制表位 {pos_tw / 567:.2f} 厘米，页面可用 {usable / 360000:.2f} 厘米"
+                        "——页码会落到纸外，看不见", anchor)
+                    scope["toc_offpage"] = scope.get("toc_offpage", 0) + 1
+
     scope["files"] = scope.get("files", 0) + 1
     guard("文字（编号、占位、大小写金额）", text_pass)
     guard("行距", line_pass)
+    guard("目录版面", toc_pass)
     guard("表格", tables_pass)
     guard("图片", images_pass)
     guard("修订痕迹", revision_pass)
@@ -7887,6 +8052,7 @@ def _scope_text(scope: dict) -> str:
         parts.append(f"总价前后一致（{scope['totals']} 处）")
     parts.append(f"图片 {scope.get('images', 0)} 张（拉伸、超宽、损坏、分辨率）")
     parts.append("文字（内部对账编号、占位写法、域报错、行距、修订痕迹、标题挂列表编号、字体混用）")
+    parts.append("版面（目录页码制表位越界、表格内行距、长表跨页保护）")
     if scope.get("font_skipped"):
         parts.append(f"字体混用（格式件节 {scope['font_skipped']} 个未查——招标原件自带的字体）")
     parts.append("文档属性")
@@ -7896,7 +8062,9 @@ def _scope_text(scope: dict) -> str:
     return "；".join(parts)
 
 
-_BULK_KINDS = ("image_wide", "image_lowres", "image_stretch", "table_narrow", "table_wide", "heading_list")
+_BULK_KINDS = ("image_wide", "image_lowres", "image_stretch", "table_narrow", "table_wide",
+               "heading_list", "toc_tab_offpage", "table_line_tall", "table_split",
+               "table_header_repeat")
 
 
 def _drop_file(f: dict, multi: bool) -> str:
@@ -11240,6 +11408,108 @@ def _positive_int(v: str) -> int:
     return n
 
 
+def cmd_env_check(args) -> None:
+    """依赖预检：只查不装、不 import 重依赖（沙箱里没装的模块 import 会直接崩）。"""
+    import importlib.metadata as md
+    import importlib.util
+
+    def has(mod: str) -> bool:
+        try:
+            return importlib.util.find_spec(mod) is not None
+        except Exception:  # noqa: BLE001
+            return False
+
+    def ver(pkg: str) -> str:
+        try:
+            return md.version(pkg)
+        except Exception:  # noqa: BLE001
+            return ""
+
+    mods = [
+        ("python-docx", "docx", "pip install python-docx", "建节/合册/检查全部必需"),
+        ("docxcompose", "docxcompose", "pip install docxcompose", "合册必需"),
+        ("pypdfium2", "pypdfium2", "pip install pypdfium2", "扫描件页转图/预览 PDF"),
+        ("Pillow", "PIL", "pip install Pillow", "图片体检与真图出图"),
+        ("pypdf", "pypdf", "pip install pypdf", "文档脱敏清 PDF 属性（tender-sanitize）"),
+        ("matplotlib", "matplotlib", "pip install matplotlib", "甘特/分层/泳道/矩阵/数据真图；缺了走真图阶梯下一档"),
+    ]
+    ok, missing = [], []
+    for name, modname, cmd, why in mods:
+        if has(modname):
+            v = ver(name)
+            ok.append(f"{name}{' ' + v if v else ''}")
+        else:
+            missing.append((name, cmd, why))
+    # mermaidx 锁版本：版本对不上时流程图会退回内置排版
+    if has("mermaidx"):
+        v = ver("mermaidx")
+        if v and v != "0.11.3":
+            missing.append(("mermaidx", "pip install mermaidx==0.11.3",
+                            f"当前 {v} 与锁定版本 0.11.3 不一致，流程图会退回内置排版"))
+        else:
+            ok.append(f"mermaidx{' ' + v if v else ''}")
+    else:
+        missing.append(("mermaidx", "pip install mermaidx==0.11.3",
+                        "流程图自动排版；缺了退回内置排版并回显 [降级]"))
+    soffice = _find_soffice()
+    (ok.append("LibreOffice") if soffice else
+     missing.append(("LibreOffice", "装 LibreOffice（https://www.libreoffice.org/）",
+                     "目录页码实测/PDF 输出/.doc 自动转换；不是硬前提，缺了走对应回退")))
+    try:
+        font = _cjk_font_file()
+    except Exception:  # noqa: BLE001
+        font = None
+    (ok.append(f"中文字体（{font[0]}）") if font else
+     missing.append(("中文字体", "装一款中文字体（如 Noto Sans CJK / 宋体）",
+                     "流程图 mermaid 渲染量字")))
+    py = sys.version.split()[0]
+    print(f"[依赖预检] Python {py} · " + " · ".join(ok) if ok else f"[依赖预检] Python {py}")
+    for name, cmd, why in missing:
+        print(f"  ✗ {name}：未就绪——{why}；安装：{cmd}")
+    if not missing:
+        print("[依赖预检] 全部就绪。")
+    sys.exit(0)
+
+
+def cmd_rename_book(args) -> None:
+    """只改成品文件名（主体/项目名刚定、内容已定稿时用）：不动内容、不重测页码。
+    先核指纹——不是本引擎生成的或被手工改过的成品不动，避免误改用户自己的文件。"""
+    work = Path(args.work)
+    books = find_books(work)
+    if not books:
+        die("没找到整本成品（工作目录根下没有「投标文件-*.docx」）——先用 assemble 生成", 2)
+    project, entity, notes = _book_naming(work, args.project, args.entity)
+    multi = len(_outline_volumes(work)) > 1
+    root = _root_of(work)
+    changed = 0
+    for old in books:
+        rec = _fp_read(old)
+        if not rec.get("sha256") or rec["sha256"] != _sha256(old):
+            print(f"  ⚠️ {old.name} 不是本引擎生成的成品（无有效指纹）或已被手工改过——不动；"
+                  f"要换名用 assemble --entity 重新生成")
+            continue
+        vol = _book_volume(old, work)
+        if multi and not vol:
+            print(f"  ⚠️ {old.name} 认不出属于哪一册——不动；用 assemble --entity 重新生成")
+            continue
+        new_name = _book_name(vol, project, entity, multi)
+        target = root / new_name
+        if target.resolve() == old.resolve():
+            continue
+        if target.exists():
+            die(f"目标文件已存在，不覆盖：{target}——先确认/清掉旧文件再改名", 2)
+        old_fp = Path(str(old) + FP_SUFFIX)
+        old.rename(target)
+        if old_fp.is_file():
+            old_fp.rename(Path(str(target) + FP_SUFFIX))
+        print(f"[已改名] {old.name} → {new_name}（只改文件名，内容未动，页码/索引表不用重测）")
+        changed += 1
+    for n in notes:
+        print(f"  [命名] {n}")
+    if not changed:
+        print("[已改名] 成品名已经是目标名字，没有文件需要改")
+
+
 def main() -> None:
     for _s in (sys.stdout, sys.stderr):
         if hasattr(_s, "reconfigure"):
@@ -11457,9 +11727,21 @@ def main() -> None:
     sp = sub.add_parser("layout-forget", help="取消公司版式登记（用户说「别用公司版式了」）；原规格表留档")
     sp.set_defaults(func=cmd_layout_forget)
 
+    sp = sub.add_parser("env-check", help="依赖预检（只读）：一次列出运行依赖与外部程序是否就绪，"
+                                          "缺项给安装命令；启动时跑一次，别等画图/转 PDF 才发现")
+    sp.set_defaults(func=cmd_env_check)
+
+    sp = sub.add_parser("rename-book", help="只改成品文件名（主体/项目名刚定、内容已定稿时用）："
+                                            "不动内容、不重测页码；成品指纹先校验，不是引擎生成的或手改过的不动")
+    sp.add_argument("--work", default="work", help="工作目录（默认 work）")
+    sp.add_argument("--project", default=None, help="项目名/简称（不填读分析登记表与承诺清单）")
+    sp.add_argument("--entity", default=None, help="投标主体/公司简称（不填读承诺清单主体行）")
+    sp.set_defaults(func=cmd_rename_book)
+
     args = ap.parse_args()
-    require_docx()  # --help 已在 parse_args 内退出，这里才真正需要 python-docx
-    activate_layout(args)  # 出文档的命令先定本次按不按登记的公司版式出
+    if args.cmd not in ("env-check", "rename-book"):
+        require_docx()  # --help 已在 parse_args 内退出，这里才真正需要 python-docx
+        activate_layout(args)  # 出文档的命令先定本次按不按登记的公司版式出
     if args.cmd in ("create", "revise", "comment", "image", "copy-from", "compact", "image-rotate"):
         _body_write_gate(getattr(args, "target", None) or getattr(args, "path", None)
                          or getattr(args, "docx", None))

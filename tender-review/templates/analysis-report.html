@@ -101,6 +101,10 @@ table.t.fx{table-layout:fixed;min-width:640px}
 .prose{margin:10px 0 0;font-size:13.5px;max-width:72ch}
 /* 废标 */
 .disq{border-top:2px solid var(--danger);margin-top:12px}
+.hardgate{border:1px solid var(--danger);background:var(--card);border-radius:var(--r-md);padding:12px 14px;margin:10px 0 4px}
+.hardgate .hg-t{font-size:13.5px;font-weight:600;color:var(--danger);margin-bottom:6px}
+.hardgate .hg-i{font-size:13px;margin-top:4px}
+.hardgate .hg-i .meta{color:var(--muted);font-size:12px;margin-top:2px}
 .disq-item{padding:14px 0;border-bottom:1px solid var(--border)}
 .disq-item .q{font-size:13.5px;font-weight:500}
 .disq-item .meta{margin-top:4px;font-size:12px;color:var(--muted)}
@@ -180,6 +184,7 @@ table.t.fx{table-layout:fixed;min-width:640px}
   <section class="sec" id="sec5">
     <div class="sec-head"><h2>五、废标条款</h2><span class="count" id="c5"></span></div>
     <p class="sec-note">每条都是红线，响应文件不得触碰。</p>
+    <div id="hardgates"></div>
     <div id="disqbox"></div>
   </section>
 
@@ -352,7 +357,15 @@ function scoreExtra(s) {
   document.getElementById("c4").textContent = `${sc.length} 项`;
 })();
 
-/* 五、废标条款 */
+/* 五、废标条款：硬门槛材料先行 */
+(function () {
+  const box = document.getElementById("hardgates");
+  const g = DATA.hard_gates || [];
+  if (!g.length) { box.innerHTML = ""; return; }
+  box.innerHTML = `<div class="hardgate"><div class="hg-t">硬门槛材料（缺任一＝响应无效）</div>` +
+    g.map(x => `<div class="hg-i">${esc(x.text)}${x.trigger ? `<div class="meta">${esc(x.trigger)}</div>` : ""}</div>`).join("") +
+    `</div>`;
+})();
 (function () {
   const box = document.getElementById("disqbox");
   const items = DATA.disq_items || [];

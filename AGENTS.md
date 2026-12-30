@@ -111,6 +111,11 @@ python3 tests/engine_smoke.py        # 引擎回归电池 E01–E112（内容保
                                      #   装不下不出图／流程降级出声／矩阵九档灰阶对比度／自环与双向边）；
                                      #   E139 mermaid 路线（小图不放大过字的自然大小／节点边框四边一样深／
                                      #   中文按真字宽排版：连线标签与长节点名不被压扁）；
+                                     #   E147 TOC 制表位按目录所在节算（横向索引表在前不把竖版目录算成 25.45cm）；
+                                     #   E148 inspect 三项版面检查（目录制表位越界／长表行距／长表跨页保护）；
+                                     #   E149 合册缺节给名字近似的候选；E150 env-check 依赖预检；
+                                     #   E151 rename-book 只改成品名（指纹随迁、字节不变、幂等）；
+                                     #   E152 表格 span 合计不符的报错带逐格 span 与改法；
                                      #   改 docx_toolkit 前先补失败用例；E24/E29/E34/E63/E76h 靠 LibreOffice，缺了记失败不跳过
 python3 tests/review_smoke.py        # 评审台服务生命周期电池 R01–R16（零第三方依赖，跨平台）；
                                      #   动 serve_review 的探活/关停、build_review 的交付链接回显前先补失败用例
@@ -126,7 +131,11 @@ python3 tests/chain_smoke.py         # 写作主链路电池 C01–C27（发版�
                                      #   →用户要求复印真跑一遍，测交接面（C11b/C11c 成品落工作目录根目录与命名；
                                      #   C20 用户要求：五种校验结论前一块＋批次提示词内联，无文件时输出不变；
                                      #   C21–C27 评分驱动形态：登记表新列校验／目录落点对账／派发带评分／篇幅／
-                                     #   评分索引表／递交前自检三态与人工清单／旧形态阴性对照）；
+                                     #   评分索引表／递交前自检三态与人工清单／旧形态阴性对照；
+                                     #   C28 自检按节类型分流（方案正文按字数、格式件按空壳、证据件要扫描件；
+                                     #   落点去重；preflight details/materials）；
+                                     #   C29–C31 缺件与拍板清单（红灯/丢分/待确认/人工核对四组）／
+                                     #   --outline 前置区提示／单节自查进度行；C32 承诺数字+单位匹配）；
                                      #   改环节产物路径/交接约定/门闸行为前先补用例
 python3 evals/run_evals.py           # 触发正/负例评测（发版闸项，改 description/examples 后必跑）：
                                      #   ZCode CLI 无头真跑判路由，判分全机械，留痕 evals/runs/；
@@ -138,7 +147,12 @@ python3 tender-analysis/scripts/material.py search "关键词" --entity <主体>
                                      #   他主体命中单独点名）；list/show/forget 同族
 python3 tender-docx/scripts/make_template.py   # 改 docx_toolkit 的 setup_styles 后重生成 base-template.docx
 python3 tender-docx/scripts/docx_toolkit.py inspect --work work   # 文档检查（只读）：整本自身 + 与节文件的对账；
+                                     #   含目录页码制表位越界、表内行距、长表跨页保护等版面检查；
                                      #   也可直接给一份或几份 docx；改检查逻辑前先在本机真实工作区回放找漏报误报
+python3 tender-docx/scripts/docx_toolkit.py env-check   # 依赖预检（只读）：一次列全 Python/依赖/LibreOffice/中文字体，
+                                     #   缺项给安装命令（第零步跑一次）
+python3 tender-docx/scripts/docx_toolkit.py rename-book --work work --entity "XX公司"   # 只改成品名
+                                     #   （内容已定稿、主体/项目名刚定）：指纹先校验、字节不变、幂等
 python3 tender-docx/scripts/docx_toolkit.py layout-read "历史标书.docx"   # 版式规格读取（只读）：
                                      #   「按这个样式」场景的读取端，细则见 tender-docx/references/company-layout.md；
                                      #   出图与图注（diagram 六 kind/spec/纸面字号/编号）细则见 tender-docx/references/figures.md
@@ -597,6 +611,39 @@ python3 listing/build_package.py     # 发版打包：产出 out-zips/tender-wri
     真实工作区原样副本上五种校验／JSON／批次与 HEAD 版逐字节相同（C27 是电池里的阴性对照）。
     页面：评审台徽章认 DQ（红框「废标」）、待办卡「评分项尚未安排章节」排除不设落点的行、
     分析报告评分表补落点形态与逐要点词组。
+- **自检按节类型分流 + 缺件与拍板清单 + 版面检查（2026-12-30 豆包工作真机复盘批）**：
+  - `_check_required`（check_writing）改按节类型判：form（格式件/模板，`ff_tpl_leaves` 或写作指引
+    模式含格式）/narrative（模式含推理）/evidence（模式「—」且缺口/备注含物理附件/扫描件/复印件/贴入）/
+    unknown（优先级 form > narrative > evidence）。evidence 要扫描件（贴入位/无图+缺料批注=红）；
+    narrative ≥200 字一律通过（**不看批注**——真机 8 个 846–1919 字方案节因「待补」批注被判「未提交
+    针对性方案」红灯，改「请落实」灯就灭）；form ≥200 字 + 缺料批注=读不出（字段待填，人工核对），
+    <200 字 + 缺料批注=红。`_landing_sections` 保序去重（容器+叶子同挂 DQ 会重复）。preflight JSON
+    多 `details`（结构化：cid/tag/state/files/red_files/detail/consequence，页面与自检同源）与
+    `materials`（红灯里实际判红的 evidence/form 节名）。`format_preflight` 分层：红灯逐条、材料缺口
+    一行、人工核对压成「文件内/递交时」计数（完整清单在 JSON/页面），末尾 `[收尾汇报·照抄]` 保持，
+    有材料时加 `[收尾汇报·材料缺口]` 行。测试 C28/C29、C26b/C26b2。
+  - **进度页第二节改「缺件与拍板清单」**：`_todo_payload`（build_review）把批注（按 preflight
+    `red_files`/SCORE 证据件落点映射 → 废标级/丢 N 分/待确认）、承诺待补、preflight manual 汇成
+    一张表（级别/事项/影响/回填位置/状态）；旧形态无新列时退回原批注台账（输出不变）。
+    `progress.html` 标题改动——`testruns/fp_e2e_cli.py` B2h 的断言已同步。
+  - **`--outline` 前置区提示**：目录前的节点（除封面/目录）各 warn 一行「前置区不占章号、不进目录、
+    不编页码」；合册缺节给 body/ 里名字近似的候选（`_missing_section_candidates`）；表格 span 合计
+    不符的报错带逐格 span 与改法。
+  - **依赖预检 `env-check`**（第零步跑）：只读、不 import 重依赖；查 python-docx/docxcompose/
+    pypdfium2/Pillow/pypdf/matplotlib/mermaidx 版本（锁 0.11.3）/LibreOffice/中文字体，缺项给安装命令。
+  - **`inspect` 三项版面检查**：目录页码制表位越界（TOC 样式段 tab pos 超过所在节版心 0.2cm 以上，
+    确定）、表内行距偏大（≥10 行表、中位数 ≥1.15 疑似 / ≥2.0 确定）、长表跨页保护（≥10 行无
+    cantSplit / ≥20 行首行无 tblHeader，疑似）；批量发现按 `_BULK_KINDS` 并成「共 N 处」。
+    TOC 制表位根因修复：`_apply_landscape_regions` 挪到 `_fill_toc` 之前，`_fill_toc` 按目录锚点
+    所在 sectPr（`_toc_sectpr`）算版心，不再拿 `sections[0]`（真机横向索引表在前致 25.45cm 越界）。
+  - **承诺比对**：`digit_seq_hit` 认单数字「数字+单位」（3 个月/5 人），单位同义归一（个月/月、
+    小时/时、日/天、名/人），「30 天 vs 30 个工作日」「3 年 vs 3 个月」不放过；数字+单位吻合算
+    已落值（不再发警告催模型改清单）。
+  - **主体后补**：G2 主体问句补「暂定不了会说清成品名用响应单位待定、定了要重跑整本与页码」；
+    `rename-book --work work --entity ...` 内容已定稿只改成品名（先核指纹、指纹随迁、字节不变、
+    幂等；不是本引擎生成/被手改的不动）。硬门槛：分析报告顶部 `hard_gates` 提示 + `build_review`
+    回显 `[硬门槛]`（自检项=必交件齐全且自动核对的 DQ 条目）。单节自查回显 `〔进度〕已写 N/M 节`。
+    动它之前先看 `tests/chain_smoke.py`（C28–C32）与 `tests/engine_smoke.py`（E147–E152）。
   动它之前先看 `tests/chain_smoke.py`（C21–C27）与 `evals/evals.json`（D06–D08）；合册的
   章标题层级跟树深见 `tests/engine_smoke.py`（E135）。
 - **环节间共享模块三形态解析**：脚本用 `_sibling_scripts()` 按
