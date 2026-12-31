@@ -7507,6 +7507,7 @@ def e164():
     """revise --batch：一次开档顺序执行、一次落盘；任一条失败整批不写盘（原子）。"""
     q = WORK / "e164-batch.docx"
     c, o = tk("create", q, "--title", "批量节", "--body", body("e164", [
+        {"text": "段落甲。"},
         {"type": "table", "header": ["甲", "乙"],
          "rows": [["一", "二"], ["三", "四"]]}]))
     assert c == 0, o
@@ -7530,12 +7531,33 @@ def e164():
         {"cell": "T9R9C9", "text": "越界"},
     ], ensure_ascii=False), encoding="utf-8")
     c, o = tk("revise", q, "--batch", bad)
-    check("E164b 批量中任一条报错：退出非 0、整批不写盘（原子）",
-          c != 0 and before == xml(q, "word/document.xml") and "表格 T9 不存在" in o, o[-300:])
+    check("E164b 批量中任一条报错：退出非 0、整批不写盘（原子），报错点明第几条",
+          c != 0 and before == xml(q, "word/document.xml") and "表格 T9 不存在" in o
+          and "第 2 条失败" in o and "整批未写入" in o, o[-400:])
+    ops_p = WORK / "e164-para-ops.json"
+    ops_p.write_text(json.dumps({"ops": [
+        {"para": "P2", "mode": "replace", "find": "段落甲。", "text": "段落乙。"}]},
+        ensure_ascii=False), encoding="utf-8")
+    c, o = tk("revise", q, "--batch", ops_p)
+    check("E164c 批量修订的 para 与命令行同口径（P2 这种写法照认，不再报「段落 PP2 不存在」）",
+          c == 0 and "已批量修订" in o and Document(str(q)).paragraphs[1].text == "段落乙。", o[-300:])
+    ops_p2 = WORK / "e164-para2-ops.json"
+    ops_p2.write_text(json.dumps([{"para": "2", "mode": "replace",
+                                   "find": "段落乙。", "text": "段落丙。"}], ensure_ascii=False),
+                      encoding="utf-8")
+    c, o = tk("revise", q, "--batch", ops_p2)
+    check("E164d 批量修订的 para 也认纯数字字符串；写错给可执行提示并点明第几条",
+          c == 0 and Document(str(q)).paragraphs[1].text == "段落丙。", o[-300:])
+    ops_badp = WORK / "e164-badp.json"
+    ops_badp.write_text(json.dumps([{"para": "X", "mode": "delete"}], ensure_ascii=False),
+                        encoding="utf-8")
+    c, o = tk("revise", q, "--batch", ops_badp)
+    check("E164e 批量修订 para 非法：报错带条号与原因，不写盘",
+          c != 0 and "第 1 条" in o and "段落号" in o, o[-300:])
 
 
 def e165():
-    """comment --kind blocker|note：author 区分两级批注；inspect/页面消费方可按 author 拆分计数。"""
+    """comment --kind blocker|note：author 区分两级批注；note 单列、不计待销号；合册不降级。"""
     q = WORK / "e165-kind.docx"
     c, o = tk("create", q, "--title", "分级节", "--body", body("e165", [{"text": "正文。"}]))
     assert c == 0, o
@@ -7544,12 +7566,36 @@ def e165():
     cx = xml(q, "word/comments.xml")
     check("E165a blocker/note author 区分（标书待办 vs 标书备注）",
           "标书待办" in cx and "标书备注" in cx and "待" in cx and "注" in cx, cx[:400])
+    _, lst = tk("comment-list", q)
+    check("E165b comment-list 标出级别（备注/待办），销号时认得出哪条是 note",
+          "（备注） 建议值" in lst and "（待办） 【缺" in lst, lst)
     tk_mod = _load("tender-docx/scripts/docx_toolkit.py")
     tk_mod.require_docx()
-    fs = tk_mod.inspect_docx(q)
-    kinds = {f["kind"] for f in fs}
-    check("E165b note 批注不产生 inspect 发现（级分类只影响计数，不影响检查项）",
-          isinstance(fs, list), str(kinds))
+    scope: dict = {}
+    fs = tk_mod.inspect_docx(q, final=True, scope=scope)
+    what = " ".join(f["what"] for f in fs if f["kind"] == "comments_open")
+    check("E165c note 不计入「待销号」：两条批注只报 1 条待办，scope 单列说明/建议 1 条",
+          "还有 1 条批注没处理" in what and scope.get("comments_note") == 1
+          and scope.get("comments") == 2, f"what={what!r} scope={scope}")
+    note_only = WORK / "e165-note-only.docx"
+    c, o = tk("create", note_only, "--title", "备注节", "--body", body("e165n", [{"text": "正文。"}]))
+    assert c == 0, o
+    tk("comment", note_only, "--para", "P2", "--kind", "note", "--text", "说明：供参考")
+    fs2 = tk_mod.inspect_docx(note_only, final=True, scope={})
+    check("E165d 只有 note 批注：不产生「批注没处理」确定缺陷（已检查范围里单列提醒）",
+          not any(f["kind"] == "comments_open" for f in fs2), str(fs2)[:300])
+    work, _ = make_work("e165-assemble",
+                        "# 响应文件：投标文件\n## 目录\n- 目录\n- 甲节\n", ["甲节"], with_body=True)
+    sec = work / "body" / "甲节.docx"
+    tk("comment", sec, "--para", "P2", "--text", "【缺：材料】")
+    tk("comment", sec, "--para", "P2", "--kind", "note", "--text", "建议值：1 年")
+    code, out = tk("assemble", "--work", work)
+    vol = books(work)[0] if books(work) else None
+    bx = xml(vol, "word/comments.xml") if vol else ""
+    check("E165e 合册保留批注分级：标书备注不降级成标书待办（作者与首字母照源）",
+          code == 0 and "标书备注" in bx and "标书待办" in bx
+          and 'w:initials="注"' in bx and 'w:initials="待"' in bx,
+          f"exit={code} {out[-200:]} {bx[:300]}")
 
 
 def e166():
@@ -7565,12 +7611,22 @@ def e166():
     kinds = {f["kind"] for f in fs}
     check("E166a 贴入位不再进检查表（不占确定缺陷名额）",
           "placeholder_paste" not in kinds, str(kinds))
-    check("E166b 贴入位进 scope 单列（待补附件位计数）",
-          len(scope.get("paste_pending", [])) == 1
-          and "营业执照" in scope["paste_pending"][0], str(scope.get("paste_pending")))
+    pp = (scope.get("paste_pending") or [{}])[0]
+    check("E166b 贴入位进 scope 单列：带文件/位置/坐标/文字",
+          len(scope.get("paste_pending", [])) == 1 and pp.get("file") == "e166-paste"
+          and pp.get("anchor") == "P2" and "营业执照" in pp.get("text", ""),
+          str(scope.get("paste_pending")))
     txt = tk_mod.format_findings(fs, 1, scope)
-    check("E166c 已检查范围写明待补附件位（模型看得到预期状态）",
-          "待补附件位 1 处" in txt, txt[-300:])
+    check("E166c 输出单列待补附件位清单（计数 + 文件/位置/坐标/文字，模型能定位回去改）",
+          "待补附件位 1 处" in txt and "e166-paste" in txt and "（P2）" in txt
+          and "营业执照" in txt, txt[-500:])
+    js = WORK / "e166-inspect.json"
+    code, out = tk("inspect", q, "--json", js)
+    data = json.loads(js.read_text(encoding="utf-8")) if js.is_file() else {}
+    ppj = ((data.get("scope") or {}).get("paste_pending") or [{}])[0]
+    check("E166d --json 带 scope.paste_pending（位置信息不再从结构化结果里丢掉）",
+          code == 0 and ppj.get("anchor") == "P2" and "营业执照" in ppj.get("text", "")
+          and "待补附件位 1 处" in out, f"exit={code} {out[-300:]}")
 
 
 def e167():

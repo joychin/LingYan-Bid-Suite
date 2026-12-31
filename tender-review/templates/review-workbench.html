@@ -1229,12 +1229,14 @@ function renderTodos() {
   if (unassigned) { any = true; todo(`${unassigned} 个章节还没定写法（写作指引）`, () => switchTab("guide"), "去看"); }
   /* 红灯与未销号批注（2026-12-29 真机：交付后总览「没有待确认事项」，明细全在进度页——
      只看总览的用户会误以为无事待办）：有就出一张卡，点了去进度面板 */
-  const pfRed = DATA.preflight_red || 0, cOpen = DATA.comments_open || 0;
-  if (pfRed || cOpen) {
+  const pfRed = DATA.preflight_red || 0, cOpen = DATA.comments_open || 0,
+        cNote = DATA.comments_note || 0;
+  if (pfRed || cOpen || cNote) {
     any = true;
     const parts = [];
     if (pfRed) parts.push(`递交前自检红灯 ${pfRed} 处（缺的材料向用户点名）`);
     if (cOpen) parts.push(`批注 ${cOpen} 条待销号`);
+    if (cNote) parts.push(`说明/建议批注 ${cNote} 条（不计入待销号）`);
     todo(`${parts.join("；")}——明细在写作进度面板`, () => { location.href = new URL("progress.html", location.href).href; }, "去进度面板");
   }
   if (!any) host.innerHTML = `<p class="muted small">当前没有待确认事项。</p>`;

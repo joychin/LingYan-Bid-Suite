@@ -52,9 +52,10 @@ def _sibling_scripts(name: str) -> Path:
 for _sib in ("tender-writing", "tender-docx"):
     sys.path.append(str(_sibling_scripts(_sib)))
 from apply_review import GUIDE_RELPATH, OUTLINE_RELPATH, PROMISE_RELPATH, _sha256, _volumes
-from check_writing import (ID_RE, _landing_sections, _outline_nodes, _parse_annotations, _read,
-                           _registry_payload, _resolve_source, _split_tables, table_rows)
-from docx_toolkit import para_text_full, require_docx, sanitize_name
+from check_writing import (ID_RE, PLAGIARISM_RE, _landing_sections, _outline_nodes,
+                           _parse_annotations, _read, _registry_payload, _resolve_source,
+                           _split_tables, table_rows)
+from docx_toolkit import COMMENT_NOTE_AUTHOR, para_text_full, require_docx, sanitize_name
 
 TEMPLATE = Path(__file__).parent.parent / "templates" / "review-workbench.html"
 REPORT_TEMPLATE = Path(__file__).parent.parent / "templates" / "analysis-report.html"
@@ -364,8 +365,7 @@ def collect_payload(work: Path) -> dict:
                   for cid, e in sorted(registry.items())
                   if e.get("type") == "DQ" and e.get("selfcheck") == "必交件齐全"
                   and e.get("mode") == "自动"
-                  and not re.search(r"复制|照抄|套用|抄袭",
-                                    f"{e.get('text', '')} {e.get('trigger', '')}")]
+                  and not PLAGIARISM_RE.search(f"{e.get('text', '')} {e.get('trigger', '')}")]
     # 总览待办卡计数（2026-12-29 真机：交付后总览显示「当前没有待确认事项」，红灯与批注
     # 只在进度页——用户只看总览会误以为无事待办）：递交前自检红灯数 + 未销号批注数
     chk = None
@@ -376,7 +376,10 @@ def collect_payload(work: Path) -> dict:
         except Exception:
             chk = None
     preflight_red = len((chk or {}).get("preflight", {}).get("red") or [])
-    comments_open = len(_comments_scan(work))
+    _cmts = _comments_scan(work)
+    # note（说明/建议值）单列、不计入待销号——待销号只算 blocker 级批注
+    comments_open = sum(1 for c in _cmts if c.get("kind") != "note")
+    comments_note = len(_cmts) - comments_open
 
     def sha_or(relpath: str) -> str:
         p = work / relpath
@@ -405,6 +408,7 @@ def collect_payload(work: Path) -> dict:
                       "clarifications": decisions.get("clarifications", {})},
         "preflight_red": preflight_red,
         "comments_open": comments_open,
+        "comments_note": comments_note,
         "draft": None,
     }
 
@@ -532,7 +536,7 @@ def _comments_scan(work: Path) -> list[dict]:
                     for c in root.findall(qn("w:comment")):
                         cid = c.get(qn("w:id"))
                         cmap[cid] = "".join(t.text or "" for t in c.iter(qn("w:t")))
-                        if c.get(qn("w:author")) == "标书备注":
+                        if c.get(qn("w:author")) == COMMENT_NOTE_AUTHOR:
                             _note_ids.add(cid)
             if not cmap:
                 continue
@@ -579,6 +583,8 @@ def _todo_payload(work: Path, registry: dict, comments: list[dict],
                 score_ref[p.stem] = cid
     items: list[dict] = []
     for c in comments:
+        if c.get("kind") == "note":
+            continue   # 说明/建议值不是待办：单列在批注计数里，不进「缺件与拍板清单」
         f, text, anchor = c.get("file", ""), c.get("text", ""), c.get("anchor", "")
         where = f + (f" · {anchor}" if anchor else "")
         if f in red_by_file:
@@ -671,7 +677,8 @@ def progress_payload(work: Path) -> dict:
         "vols": vols,
         "totals": {"written": written_n, "total": total,
                    "pending_promises": len(pending_proms),
-                   "comments": len(comments),
+                   "comments": sum(1 for c in comments if c.get("kind") != "note"),
+                   "comments_note": sum(1 for c in comments if c.get("kind") == "note"),
                    "issues": len((check or {}).get("issues", []))},
         "comments": comments,
         "promises": pending_proms,

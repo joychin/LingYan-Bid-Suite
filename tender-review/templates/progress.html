@@ -216,6 +216,7 @@ if (DATA.live) document.getElementById("livenote").hidden = false;
   grid.innerHTML =
     card(done ? "ok" : "", t.written ?? 0, t.total, "已写章节（份内合计）") +
     card(t.comments ? "warn" : "", t.comments ?? 0, "", "批注待处理") +
+    (t.comments_note ? card("", t.comments_note, "", "说明/建议批注（不计待办）") : "") +
     card(t.pending_promises ? "warn" : "", t.pending_promises ?? 0, "", "待确认承诺") +
     card(t.issues ? "danger" : "ok", t.issues ?? 0, "", "校验问题（最近一次）");
   document.getElementById("c1").textContent = t.total != null ? `${t.written ?? 0}/${t.total}` : "";
@@ -259,7 +260,7 @@ if (DATA.live) document.getElementById("livenote").hidden = false;
   if (!comments.length) { tbl.outerHTML = `<p class="sec-note" style="margin-top:12px">还没有批注——占位与待办事项随写作进程出现在各节正文里。</p>`; return; }
   tbl.innerHTML = `<colgroup><col style="width:22%"><col><col style="width:28%"></colgroup>` +
     `<thead><tr><th>所在章节</th><th>批注内容</th><th>锚定段落</th></tr></thead><tbody>` +
-    comments.map(c => `<tr><td class="cat">${esc(c.file)}</td><td>${esc(c.text)}</td><td class="src" title="${esc(c.anchor)}">${esc(c.anchor)}</td></tr>`).join("") +
+    comments.map(c => `<tr><td class="cat">${esc(c.file)}</td><td>${c.kind === "note" ? '<span class="tag">说明</span> ' : ""}${esc(c.text)}</td><td class="src" title="${esc(c.anchor)}">${esc(c.anchor)}</td></tr>`).join("") +
     `</tbody>`;
 })();
 

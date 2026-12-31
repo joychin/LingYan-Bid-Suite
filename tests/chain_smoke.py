@@ -1029,6 +1029,34 @@ def main() -> int:
     check("C33c 方案原创性类 DQ 挂「必交件齐全」：分析校验提示改为「—」+文件内人工",
           code33a == 0 and "方案原创性" in out33a and "DQ-10" in out33a, out33a[-400:])
 
+    # ---- C34 批注分级：note 单列、不计待销号，也不进「缺件与拍板清单」 ----
+    sec34 = ks33["数据加密处理"]
+    tk("comment", str(sec34), "--para", "P2", "--kind", "note", "--text", "说明：此节写法供参考")
+    code34, out34 = _run(BR, "--work", kw33, "--pages", "all")
+
+    def _payload(html_path: Path, sid: str) -> dict:
+        if not html_path.is_file():
+            return {}
+        m = re.search(rf'<script type="application/json" id="{sid}">(.*?)</script>',
+                      html_path.read_text(encoding="utf-8"), re.S)
+        return json.loads(m.group(1)) if m else {}
+
+    wp34 = _payload(kw33 / "review" / "评审台.html", "review-data")
+    pp34 = _payload(kw33 / "review" / "写作进度.html", "progress-data")
+    cm34 = pp34.get("comments") or []
+    open34 = sum(1 for c in cm34 if c.get("kind") != "note")
+    note34 = sum(1 for c in cm34 if c.get("kind") == "note")
+    note_texts = [c.get("text", "") for c in cm34 if c.get("kind") == "note"]
+    check("C34 批注分级：note 单列计数、不计入待销号，且不进缺件与拍板清单",
+          code34 == 0 and note34 >= 1 and wp34.get("comments_open") == open34
+          and wp34.get("comments_note") == note34
+          and (pp34.get("totals") or {}).get("comments") == open34
+          and (pp34.get("totals") or {}).get("comments_note") == note34
+          and not any(any(t and t in (i.get("text") or "") for t in note_texts)
+                      for i in (pp34.get("todo_items") or [])),
+          f"exit={code34} open={wp34.get('comments_open')}/{open34} "
+          f"note={wp34.get('comments_note')}/{note34}")
+
     print(f"\n=== chain_smoke：PASS {len(PASS)} / FAIL {len(FAIL)}（工作区 {WORK}）===")
     for f in FAIL:
         print("  ✗", f)

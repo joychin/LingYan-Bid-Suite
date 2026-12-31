@@ -64,6 +64,11 @@ A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 DGM_NS = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
 COMMENTS_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"
+# 批注分级（comment --kind）的作者口径：blocker=待办/缺料，note=说明/建议值。
+# 合册迁移只原样保留这两类作者（见 _merge_comments）；外部作者（用户在 Word 里加的批注）
+# 仍匿名成「标书待办」，不把身份信息带进交付稿。
+COMMENT_AUTHORS = {"标书待办": ("标书待办", "待"), "标书备注": ("标书备注", "注")}
+COMMENT_NOTE_AUTHOR = "标书备注"
 RESERVED_NAMES = {"写作指引.md", "关键事实与承诺.md"}
 SELF_NUMBERED = re.compile(r"^\s*(?:[（(]?[一二三四五六七八九十百\d]+\s*[、.．）)]|[①-⑳])")
 ILLEGAL = re.compile(r'[/\\:*?"<>|\n\r]')
@@ -1332,7 +1337,7 @@ def add_comment(doc: Document, para, text: str, kind: str = "blocker") -> int:
     cid = random.randint(100000, 999999)
     while any(c.get(qn("w:id")) == str(cid) for c in root.findall(qn("w:comment"))):
         cid = random.randint(100000, 999999)
-    author, initials = ("标书待办", "待") if kind == "blocker" else ("标书备注", "注")
+    author, initials = COMMENT_AUTHORS["标书待办" if kind == "blocker" else COMMENT_NOTE_AUTHOR]
     c = OxmlElement("w:comment")
     c.set(qn("w:id"), str(cid))
     c.set(qn("w:author"), author)
@@ -1408,24 +1413,37 @@ def _purge_orphan_bodies(doc: Document) -> int:
     return removed
 
 
-def read_comments(part) -> dict[str, str]:
+def read_comment_meta(part) -> dict[str, dict]:
+    """comments part 里的批注元数据：{id: {text, author, initials}}。
+    合册迁移与分级计数都要用 author，不能只取正文（只取正文会把「标书备注」降级成待办）。"""
     try:
-        root = _load_comments(part)
+        root = _comments_root(part)
     except Exception:
         return {}
     out = {}
     for c in root.findall(qn("w:comment")):
         cid = c.get(qn("w:id"))
-        text = "".join(t.text or "" for t in c.iter(qn("w:t")))
-        out[cid] = text
+        out[cid] = {
+            "text": "".join(t.text or "" for t in c.iter(qn("w:t"))),
+            "author": c.get(qn("w:author")) or "",
+            "initials": c.get(qn("w:initials")) or "",
+        }
     return out
 
 
-def doc_comments(doc: Document) -> dict[str, str]:
+def doc_comment_meta(doc: Document) -> dict[str, dict]:
     for rel in doc.part.rels.values():
         if rel.reltype.endswith("/comments"):
-            return read_comments(rel.target_part)
+            return read_comment_meta(rel.target_part)
     return {}
+
+
+def read_comments(part) -> dict[str, str]:
+    return {cid: m["text"] for cid, m in read_comment_meta(part).items()}
+
+
+def doc_comments(doc: Document) -> dict[str, str]:
+    return {cid: m["text"] for cid, m in doc_comment_meta(doc).items()}
 
 
 # ---------------------------------------------------------------- 块枚举
@@ -2085,7 +2103,16 @@ def cmd_revise(args) -> None:
         for i, op in enumerate(ops, 1):
             if not isinstance(op, dict):
                 die(f"批量修订第 {i} 条不是对象")
-            o = argparse.Namespace(path=args.path, cell=op.get("cell"), para=op.get("para"),
+            para = op.get("para")
+            if para is not None:
+                try:
+                    para = _para_no(para)   # 与命令行的 --para 同口径：P2 / 2 都认
+                except argparse.ArgumentTypeError as exc:
+                    die(f"批量修订第 {i} 条 {exc}")
+            cell = op.get("cell")
+            if cell is not None:
+                cell = str(cell)
+            o = argparse.Namespace(path=args.path, cell=cell, para=para,
                                    mode=op.get("mode", "replace"), find=op.get("find"),
                                    text=op.get("text", ""), style=op.get("style"))
             if o.mode not in ("replace", "insert_after", "delete", "delete_row", "unmerge"):
@@ -2093,6 +2120,7 @@ def cmd_revise(args) -> None:
             try:
                 _apply_revise(doc, o, save=False)
             except SystemExit as exc:
+                print(f"[批量修订] 第 {i} 条失败，整批未写入（磁盘上原文件未改动）")
                 raise SystemExit(exc.code if exc.code not in (None, 0) else 2)
         _save_doc(doc, args.path)
         print(f"[已批量修订] {args.path}（{len(ops)} 条操作，一次落盘）")
@@ -2458,7 +2486,7 @@ def _comment_locs(doc: Document) -> tuple[dict[str, str], dict[str, tuple[int, i
 
 def cmd_comment_list(args) -> None:
     doc = Document(args.path)
-    comments = doc_comments(doc)
+    comments = doc_comment_meta(doc)
     if not comments:
         print(f"[无批注] {args.path}")
         return
@@ -2466,7 +2494,8 @@ def cmd_comment_list(args) -> None:
     print(f"[批注清单] {args.path}（共 {len(comments)} 条，按文档位次）")
 
     for cid in sorted(comments, key=lambda c: (order.get(c, (10 ** 9,)), c)):
-        print(f"  #{cid} [{locs.get(cid, '?')}] {comments[cid]}")
+        kind = "备注" if comments[cid].get("author") == COMMENT_NOTE_AUTHOR else "待办"
+        print(f"  #{cid} [{locs.get(cid, '?')}]（{kind}） {comments[cid]['text']}")
     print("销号回删：comment-remove <path> --id N（可重复）/ --para P# / "
           "--cell T#R#C# / --all；孤儿体（锚点被 revise 抹掉的批注）用 --orphan 清；"
           "节文件删后需重新 assemble 迁移")
@@ -6597,33 +6626,37 @@ def _restyle_all(master: Document, chapters: list, scheme: str,
 def _merge_comments(master: Document, used_files: set[Path]) -> int:
     """docxcompose 迁移正文批注引用；comments part 在此合并（id 创建时全局唯一）。
     只并有锚点的批注体——源文件里锚点已被 revise 抹掉的孤儿体不迁移（真机实测
-    11 条孤儿体由此进整本），孤儿清理走 comment-remove --orphan 在节文件层做。"""
-    existing = doc_comments(master)
+    11 条孤儿体由此进整本），孤儿清理走 comment-remove --orphan 在节文件层做。
+    作者随源保留「标书待办／标书备注」两级（comment --kind），别降级成清一色待办；
+    外部作者（用户在 Word 里加的）仍匿名成待办，不把身份信息带进交付稿。"""
+    existing = doc_comment_meta(master)
     for f in used_files:
         try:
             fdoc = Document(str(f))
         except Exception:
             continue
         anchored = _anchor_ids(fdoc.element.body)
-        for cid, text in doc_comments(fdoc).items():
+        for cid, meta in doc_comment_meta(fdoc).items():
             if cid in existing or cid not in anchored:
                 continue
-            existing[cid] = text
+            existing[cid] = meta
     if not existing:
         return 0
     part = _comments_part(master)
     root = _comments_root(part)
     for c in root.findall(qn("w:comment")):
         existing.pop(c.get(qn("w:id")), None)
-    for cid, text in existing.items():
+    for cid, meta in existing.items():
+        author, initials = COMMENT_AUTHORS.get(meta.get("author", ""),
+                                               COMMENT_AUTHORS["标书待办"])
         c = OxmlElement("w:comment")
         c.set(qn("w:id"), str(cid))
-        c.set(qn("w:author"), "标书待办")
-        c.set(qn("w:initials"), "待")
+        c.set(qn("w:author"), author)
+        c.set(qn("w:initials"), initials)
         cp = OxmlElement("w:p")
         cr = OxmlElement("w:r")
         ct = OxmlElement("w:t")
-        ct.text = text
+        ct.text = meta.get("text", "")
         cr.append(ct)
         cp.append(cr)
         c.append(cp)
@@ -7919,7 +7952,9 @@ def inspect_docx(path, final=False, core_placeholders=True, props=True, label=No
             add("placeholder_core", "确定", where, "正文里有占位文字", f"「{m.group(0)}」会随交付稿出去——改成正式内容，或用 Word 批注记待办", anchor)
         m = _PASTE_RE.search(text)
         if m:
-            scope.setdefault("paste_pending", []).append(f"{where}「{text[:24]}」")
+            # 单列成「待补附件位」：预期状态、不算缺陷；要带文件名与坐标，模型才知道回哪一节改
+            scope.setdefault("paste_pending", []).append(
+                {"file": label, "where": where, "anchor": anchor, "text": text[:24]})
         m = _PLACEHOLDER_RE.search(text)
         if m:
             add("placeholder_other", "确定", where, "正文里有没替换的占位写法", f"「{m.group(0)}」是模板里留的占位，要换成实际内容", anchor)
@@ -8442,7 +8477,8 @@ def inspect_docx(path, final=False, core_placeholders=True, props=True, label=No
                 "缩略图是生成时模板带的预览图，随文件一起交出去——生成文档时要清掉")
 
     def comments_pass():
-        anchored = len(body.findall(".//" + qn("w:commentReference")))
+        refs = body.findall(".//" + qn("w:commentReference"))
+        anchored = len(refs)
         n_bodies = 0
         for rel in doc.part.rels.values():
             if rel.reltype.endswith("/comments"):
@@ -8450,9 +8486,17 @@ def inspect_docx(path, final=False, core_placeholders=True, props=True, label=No
         if n_bodies > anchored:
             add("comments_orphan", "确定", "批注", "有看不见的批注残留",
                 f"{n_bodies - anchored} 条批注的正文锚点已经没了——Word 里看不到，却留在文件里，交付前清掉")
-        if final and anchored:
-            add("comments_open", "确定", "批注", f"还有 {anchored} 条批注没处理", "递交前逐条处理并删除——批注会随 Word 文件一起交出去")
+        # 分级：note（说明/建议值）不计入「待销号」——它是给用户看的信息，不是待办；
+        # 但批注仍会随文件交出去，已检查范围里单列出来提醒递交前清理。
+        note_ids = {cid for cid, m in doc_comment_meta(doc).items()
+                    if m.get("author") == COMMENT_NOTE_AUTHOR}
+        n_note = sum(1 for el in refs if el.get(qn("w:id")) in note_ids)
+        if final and anchored - n_note:
+            add("comments_open", "确定", "批注", f"还有 {anchored - n_note} 条批注没处理",
+                "递交前逐条处理并删除——批注会随 Word 文件一起交出去")
         scope["comments"] = scope.get("comments", 0) + max(anchored, n_bodies)
+        if n_note:
+            scope["comments_note"] = scope.get("comments_note", 0) + n_note
 
     def toc_pass():
         """目录页码制表位越界：制表位落在版心右缘之外，页码会被顶到纸外。
@@ -8849,7 +8893,9 @@ def _scope_text(scope: dict) -> str:
         parts.append(f"字体混用（格式件节 {scope['font_skipped']} 个未查——招标原件自带的字体）")
     parts.append("文档属性")
     if scope.get("comments"):
-        parts.append(f"批注 {scope['comments']} 条")
+        note = f"（其中说明/建议 {scope['comments_note']} 条，不计入待销号）" \
+            if scope.get("comments_note") else ""
+        parts.append(f"批注 {scope['comments']} 条{note}")
     parts += [f"{k}未做（{v}）" for k, v in scope.get("skipped", [])]
     return "；".join(parts)
 
@@ -8901,7 +8947,25 @@ def format_findings(findings: list[dict], n_files: int, scope: dict) -> str:
             lines += ["", "定位（要修订时用）：" + "；".join(anchors[:60])
                       + (f"；另有 {len(anchors) - 60} 处坐标未列出（--json 里有全部）" if len(anchors) > 60 else "")]
     else:
-        lines.append(f"[文档检查] {n_files} 份文件：未发现问题；本次只读，未改被检查的文件")
+        pastes = scope.get("paste_pending") or []
+        note = f"（待补附件位 {len(pastes)} 处，属预期状态，见下）" if pastes else ""
+        lines.append(f"[文档检查] {n_files} 份文件：未发现问题{note}；本次只读，未改被检查的文件")
+    pastes = scope.get("paste_pending") or []
+    if pastes:
+        lines += ["", f"待补附件位 {len(pastes)} 处（预期状态，不计入缺陷；附件到位后贴入并删引导行）："]
+        for p in pastes[:60]:
+            if isinstance(p, dict):
+                loc = f"{p.get('file', '')} › {p.get('where', '')}".strip(" ›")
+                if p.get("anchor"):
+                    loc += f"（{p['anchor']}）"
+                txt = p.get("text", "")
+                if txt and txt[:12] not in (p.get("where") or ""):
+                    loc += f"「{txt}」"
+                lines.append(f"- {loc}")
+            else:
+                lines.append(f"- {p}")
+        if len(pastes) > 60:
+            lines.append(f"- 另有 {len(pastes) - 60} 处未列出（--json 里有全部）")
     lines += ["", f"已检查：{_scope_text(scope)}"]
     return "\n".join(lines)
 
@@ -8937,7 +9001,8 @@ def cmd_inspect(args) -> None:
     if args.json:
         out = Path(args.json)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M"), "files": files, "findings": findings},
+        out.write_text(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M"), "files": files,
+                                   "findings": findings, "scope": scope},
                                   ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"[结果已落盘] {out}")
 

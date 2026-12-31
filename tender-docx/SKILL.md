@@ -13,7 +13,7 @@ examples_en:
   - "Assemble all sections into the final volume with TOC page numbers"
   - "Export a PDF preview of the final Word document"
   - "Check pending comments before delivery"
-version: 2.9.2
+version: 2.9.3
 author: 灵燕智能
 ---
 

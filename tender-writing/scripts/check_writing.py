@@ -127,6 +127,9 @@ SCORE_CARRIERS = ("方案章", "响应表", "证据件", "报价表", "不设落
 # 清单，无关=履约、现场行为这类与标书正文无关的条款
 SELF_CHECKS = ("响应有效期", "报价上限", "负偏离", "报价表空格", "必交件齐全", "—")
 DQ_MODES = ("自动", "文件内人工", "递交动作", "无关")
+# 方案原创性/质量类条款（「直接复制采购文件要求作为服务方案」「照抄」等）——机械核对只能看
+# 文件在不在，核不了照抄，不能挂「必交件齐全」。注意别把「复制件/复印件」这类材料措辞扫进来。
+PLAGIARISM_RE = re.compile(r"照抄|抄袭|套用|直接复制|原样复制|复制(?:采购|招标|磋商)文件")
 # 评分要点里的枚举形态（「包括但不限于 A、B、C」「①②③」「1. 2. 3.」）——方案章评分类
 # 见到枚举而要点拆分为空时提醒（提醒不是门：有的枚举是分档描述不是要点）
 _SCORE_ENUM = re.compile(r"包括但不限于|[①-⑳]|(?:^|[、；;，,]\s*)(?:[1-9]|1[0-9])[、.．)）]")
@@ -866,7 +869,7 @@ def _check_dq_table(ti: int, header: list[str], rows: list[list[str]],
             issues.append(f"{where} 自检项不是「—」时核对方式必须是「自动」——脚本按自检项在节文件"
                           f"上核；核不了的，自检项写「—」、核对方式改「文件内人工」")
         _semantics = f"{r[ci_text].strip()} {r[ci_trig].strip() if ci_trig is not None else ''}"
-        if check == "必交件齐全" and re.search(r"复制|照抄|套用|抄袭", _semantics):
+        if check == "必交件齐全" and PLAGIARISM_RE.search(_semantics):
             warnings.append(f"{where} 条款是方案原创性/质量要求，不是缺材料——自检项写「—」、"
                             f"核对方式改「文件内人工」；挂「必交件齐全」只能核文件在不在，"
                             f"核不了照抄，硬门槛还会把它当缺材料要东西")
@@ -2482,7 +2485,7 @@ def main() -> None:
             "mode": ("guide" if args.guide else "section" if args.section
                      else "analysis" if args.analysis else "outline" if args.outline
                      else "global"),
-            "issues": issues, "warnings": warnings, "findings": findings,
+            "issues": issues, "warnings": warnings, "findings": findings, "scope": scope,
             "user_rules": [{"group": g, "text": t} for g, t in rules],
             **({"preflight": pre} if pre else {}),   # 递交前自检明细（登记表是新形态才有）
         }, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -2517,7 +2520,8 @@ def main() -> None:
     blockers = [i for i in issues if not i.startswith("〔递交前自检·红灯〕")]
     if not blockers:
         if pf_reds:
-            print(f"[校验通过·待补材料] 递交前自检红灯 {len(pf_reds)} 处"
+            extra = f"；文档检查查出 {len(findings)} 处（见上表，不阻断流程）" if findings else ""
+            print(f"[校验通过·待补材料] 递交前自检红灯 {len(pf_reds)} 处{extra}"
                   f"（缺材料/未拍板——收尾汇报置顶逐条点名，用户补齐前不递交）：")
             for i in pf_reds:
                 print(f"- {i}")
